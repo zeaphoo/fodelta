@@ -1,5 +1,40 @@
 # fodelta
 
+## What is fodelta
+
+**Fast, local file-change tracking for a directory — a Git-shaped tool simple enough to checkpoint
+with between every step an agent takes.**
+
+`fodelta init` in any folder, `fodelta commit -m "before"`, do the work, `fodelta commit -m "after"`,
+then `fodelta diff` / `fodelta log` to see exactly what changed. No remote, no index, no branches, no
+`reset`: history only moves forward and a rollback appends a new commit. Small enough to run inside
+an agent loop, simple enough that a human never has to think about staging.
+
+- **Checkpoint fast** — commit the whole directory, or only the paths you just touched.
+- **See what changed** — worktree↔HEAD, worktree↔rev, rev↔rev; Git-style diff headers, rename
+  detection, histogram, whitespace filters.
+- **Nothing gets lost** — automatic safety snapshots before overwriting, append-only rollback,
+  `fsck` and `gc`.
+- **Git-inspired, minus the ceremony** — reuses `.gitignore`, drops the index, branches and merges.
+- **One Rust binary** — BLAKE3 content addressing, zstd compression, atomic refs.
+
+## 简介
+
+**本地目录的文件变更追踪工具：够快、够轻，适合智能体在每次操作之间打点记录。**
+
+`fodelta init` 建仓，操作前 `fodelta commit -m "before"`，操作后再提交一次，用 `fodelta diff` /
+`fodelta log` 看清到底改了什么。没有远端、没有暂存区、没有分支、没有 `reset`：历史只前进，
+回退是追加一条新提交。小到可以塞进智能体的循环里，简单到人不需要想「暂存」这回事。
+
+- **打点很快**：整目录提交，或只提交刚动过的那些路径。
+- **看清变更**：工作区↔HEAD、工作区↔版本、版本↔版本；Git 风格 diff 头、重命名检测、
+  histogram、空白过滤。
+- **不会丢东西**：覆盖前自动安全快照，回退只追加，提供 `fsck` 与 `gc`。
+- **参考 Git，去掉仪式感**：复用 `.gitignore`，不要 index、分支与合并。
+- **单个 Rust 二进制**：BLAKE3 内容寻址、zstd 压缩、原子引用。
+
+---
+
 本地优先、单分支、无远端的目录版本管理工具。用 Rust 写成，提供类 Git 的对象模型、
 选择性提交、历史比较、可恢复回退与安全快照；不需要远端，也不引入暂存区、分支、
 `reset` 或合并提交。
