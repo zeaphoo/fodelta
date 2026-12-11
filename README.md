@@ -57,6 +57,36 @@ an agent loop, simple enough that a human never has to think about staging.
   histogram、空白忽略、no-newline 标记、供脚本消费的 NUL 分隔原始路径（`-z`），以及
   `--max-files` / `--max-bytes` 输出上限。
 
+## 预编译二进制
+
+`v*` 标签会触发 `.github/workflows/release.yml`，构建 Linux（musl 静态）、macOS 与 Windows
+产物，并上传 `SHA256SUMS`。完整流程与签名所需 secrets 见 [docs/release.md](docs/release.md)。
+
+Linux（x86_64 / arm64）：
+
+```bash
+tar -xzf fodelta-<version>-x86_64-unknown-linux-musl.tar.gz
+install -m 755 fodelta-<version>-x86_64-unknown-linux-musl/fodelta ~/.local/bin/
+```
+
+macOS（`.pkg` 已签名、公证并 staple，安装到 `/usr/local/bin`）：
+
+```bash
+sudo installer -pkg fodelta-<version>-aarch64-apple-darwin.pkg -target /
+fodelta --version
+# 卸载：sudo rm /usr/local/bin/fodelta
+```
+
+Windows：解压 `fodelta-<version>-x86_64-pc-windows-msvc.zip`，把 `fodelta.exe` 放到 `PATH`。
+未做 Authenticode 签名，首次运行可能有 SmartScreen 提示。
+
+校验下载：
+
+```bash
+sha256sum -c SHA256SUMS        # Linux
+shasum -a 256 -c SHA256SUMS    # macOS
+```
+
 ## 安装
 
 ```bash

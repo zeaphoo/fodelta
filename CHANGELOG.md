@@ -4,6 +4,9 @@
 
 ### Added
 
+- A tag-driven release workflow now builds static Linux binaries, signed and notarized macOS
+  `.pkg` installers, and Windows zip archives, with checksums and automatic GitHub Release
+  publication.
 - `core.symlinks` follows Git: `true` restores real links, `false` restores a plain file that holds
   the link target. Status, diff and commit treat that file as the `120000` link itself, so a
   checkpoint cycle never degrades a link into a regular file. `init` probes for support and records

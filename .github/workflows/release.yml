@@ -1,0 +1,298 @@
+name: Release
+
+# Tag a commit that already passed CI: v0.4.0, v0.4.1, ...
+#
+# workflow_dispatch builds an existing tag without publishing by default, so
+# signing and packaging can be tested before a real release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build (for example v0.4.0)"
+        required: true
+        type: string
+      publish:
+        description: "Create or update the GitHub Release"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Verify version and tag
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+      - id: version
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            tag="$GITHUB_REF_NAME"
+            publish=true
+          else
+            tag="$INPUT_TAG"
+            publish="${INPUT_PUBLISH:-false}"
+          fi
+          if [[ -z "$tag" ]]; then
+            echo "::error::workflow_dispatch needs a tag input"
+            exit 1
+          fi
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          expected="${tag#v}"
+          if [[ -z "$version" ]]; then
+            echo "::error::Cargo.toml has no package version"
+            exit 1
+          fi
+          if [[ "$version" != "$expected" ]]; then
+            echo "::error::Cargo.toml version ($version) does not match tag ($tag)"
+            exit 1
+          fi
+          if ! grep -q "^## \[$version\]" CHANGELOG.md; then
+            echo "::warning::CHANGELOG.md has no '## [$version]' section"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: Test
+    needs: verify
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-test
+      - run: cargo test --locked --all-targets
+
+  linux:
+    name: Linux ${{ matrix.target }}
+    needs: [verify, test]
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            cross: false
+          - target: aarch64-unknown-linux-musl
+            cross: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-${{ matrix.target }}
+      - name: Install musl tools
+        if: ${{ !matrix.cross }}
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - uses: taiki-e/install-action@v2
+        if: ${{ matrix.cross }}
+        with:
+          tool: cross
+      - name: Build
+        run: ${{ matrix.cross && 'cross' || 'cargo' }} build --release --locked --target ${{ matrix.target }}
+      - name: Smoke test
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: ./target/${{ matrix.target }}/release/fodelta --version
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ needs.verify.outputs.version }}"
+          name="fodelta-${version}-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp "target/${{ matrix.target }}/release/fodelta" README.md CHANGELOG.md LICENSE "dist/$name/"
+          tar -czf "dist/$name.tar.gz" -C dist "$name"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows x86_64
+    needs: [verify, test]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-x86_64
+      - name: Build
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - name: Package
+        shell: pwsh
+        run: |
+          $version = "${{ needs.verify.outputs.version }}"
+          $name = "fodelta-$version-x86_64-pc-windows-msvc"
+          $dir = "dist/$name"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Copy-Item "target/x86_64-pc-windows-msvc/release/fodelta.exe" "$dir/"
+          Copy-Item README.md, CHANGELOG.md, LICENSE $dir
+          Compress-Archive -Path $dir -DestinationPath "dist/$name.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: dist/*.zip
+          if-no-files-found: error
+
+  macos:
+    name: macOS ${{ matrix.arch }} (signed + notarized)
+    needs: [verify, test]
+    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x86_64
+            target: x86_64-apple-darwin
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      # Reuse the same secret names as the pi-star release workflow.
+      MAC_APP_CERT_P12_BASE64: ${{ secrets.MAC_APP_CERT_P12_BASE64 || secrets.MAC_CERT_P12_BASE64 }}
+      MAC_APP_CERT_PASSWORD: ${{ secrets.MAC_APP_CERT_PASSWORD || secrets.MAC_CERT_PASSWORD }}
+      MAC_INSTALLER_CERT_P12_BASE64: ${{ secrets.MAC_INSTALLER_CERT_P12_BASE64 }}
+      MAC_INSTALLER_CERT_PASSWORD: ${{ secrets.MAC_INSTALLER_CERT_PASSWORD }}
+      MAC_SIGN_IDENTITY: ${{ secrets.MAC_SIGN_IDENTITY }}
+      MAC_INSTALLER_IDENTITY: ${{ secrets.MAC_INSTALLER_IDENTITY }}
+      MAC_NOTARY_API_KEY_ID: ${{ secrets.MAC_NOTARY_API_KEY_ID }}
+      MAC_NOTARY_API_ISSUER_ID: ${{ secrets.MAC_NOTARY_API_ISSUER_ID }}
+      MAC_NOTARY_API_KEY_P8_BASE64: ${{ secrets.MAC_NOTARY_API_KEY_P8_BASE64 }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-${{ matrix.arch }}
+      - name: Require signing and notary secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in \
+            MAC_APP_CERT_P12_BASE64 MAC_APP_CERT_PASSWORD \
+            MAC_INSTALLER_CERT_P12_BASE64 MAC_INSTALLER_CERT_PASSWORD; do
+            [[ -n "${!name:-}" ]] || missing+=("$name")
+          done
+          if [[ -z "${MAC_NOTARY_API_KEY_ID:-}" || -z "${MAC_NOTARY_API_ISSUER_ID:-}" ]]; then
+            if [[ -z "${APPLE_ID:-}" || -z "${APPLE_TEAM_ID:-}" || -z "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]]; then
+              missing+=("MAC_NOTARY_API_KEY_ID/MAC_NOTARY_API_ISSUER_ID/MAC_NOTARY_API_KEY_P8_BASE64 (or APPLE_ID/APPLE_TEAM_ID/APPLE_APP_SPECIFIC_PASSWORD)")
+            fi
+          elif [[ -z "${MAC_NOTARY_API_KEY_P8_BASE64:-}" && -z "${MAC_NOTARY_API_KEY_P8:-}" ]]; then
+            missing+=("MAC_NOTARY_API_KEY_P8_BASE64")
+          fi
+          if (( ${#missing[@]} )); then
+            printf '::error::missing macOS release secrets: %s\n' "${missing[*]}"
+            exit 1
+          fi
+      - name: Import signing identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/fodelta-signing.keychain-db"
+          keychain_pass="$(uuidgen)"
+          security create-keychain -p "$keychain_pass" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_pass" "$keychain"
+
+          printf '%s' "$MAC_APP_CERT_P12_BASE64" | base64 -D > "$RUNNER_TEMP/app.p12"
+          security import "$RUNNER_TEMP/app.p12" -k "$keychain" \
+            -P "$MAC_APP_CERT_PASSWORD" -A \
+            -T /usr/bin/codesign -T /usr/bin/security
+          printf '%s' "$MAC_INSTALLER_CERT_P12_BASE64" | base64 -D > "$RUNNER_TEMP/installer.p12"
+          security import "$RUNNER_TEMP/installer.p12" -k "$keychain" \
+            -P "$MAC_INSTALLER_CERT_PASSWORD" -A \
+            -T /usr/bin/productsign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$keychain_pass" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain"
+          rm -f "$RUNNER_TEMP/app.p12" "$RUNNER_TEMP/installer.p12"
+          security find-identity -v -p codesigning
+      - name: Build, sign and notarize
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --target "${{ matrix.target }}"
+          ./scripts/release-macos.sh "${{ matrix.target }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist/*.pkg
+          if-no-files-found: error
+      - name: Remove signing keychain
+        if: always()
+        shell: bash
+        run: security delete-keychain "$RUNNER_TEMP/fodelta-signing.keychain-db" || true
+
+  release:
+    name: Publish GitHub Release
+    needs: [verify, linux, windows, macos]
+    if: needs.verify.outputs.publish == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          rm -f dist/SHA256SUMS
+          cd dist
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.verify.outputs.tag }}
+          name: fodelta ${{ needs.verify.outputs.version }}
+          files: dist/*
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          prerelease: ${{ contains(needs.verify.outputs.version, '-') }}
