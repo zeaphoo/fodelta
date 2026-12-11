@@ -26,7 +26,7 @@ Linux arm64 使用 `cross`（Docker 中的 musl 工具链）；如果 runner 的
 
 ```bash
 cargo build --release --locked --target aarch64-apple-darwin
-VERSION=0.3.1 ./scripts/release-macos.sh aarch64-apple-darwin
+VERSION=0.3.2 ./scripts/release-macos.sh aarch64-apple-darwin
 ```
 
 脚本需要当前 keychain 里有 `Developer ID Application` 身份，以及下面的公证凭据。适合在

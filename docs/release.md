@@ -27,7 +27,7 @@ Linux arm64 uses `cross` (a musl toolchain in Docker). If the `cross` image lags
 
 ```bash
 cargo build --release --locked --target aarch64-apple-darwin
-VERSION=0.3.1 ./scripts/release-macos.sh aarch64-apple-darwin
+VERSION=0.3.2 ./scripts/release-macos.sh aarch64-apple-darwin
 ```
 
 The script needs a `Developer ID Application` identity in the current keychain and the notarization

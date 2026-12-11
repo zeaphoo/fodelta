@@ -1,6 +1,10 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.2] - 2026-12-11
+
+### Added
+
+- Release archives now include both language READMEs and the full bilingual documentation set.
 
 ### Changed
 
@@ -10,6 +14,10 @@
   to a dedicated guide.
 
 ### 中文
+
+**新增**
+
+- 发布归档现在包含中英文 README 和完整双语文档。
 
 **变更**
 
