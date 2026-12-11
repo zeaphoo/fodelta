@@ -79,8 +79,7 @@ manual releases on a Mac.
 
 ## macOS artifact
 
-The artifact is `fodelta-<version>-<target>.tar.gz`, containing the signed `fodelta` plus
-README/CHANGELOG/LICENSE:
+The artifact is `fodelta-<version>-<target>.tar.gz`, containing the signed `fodelta` plus both READMEs, `docs/`, CHANGELOG and LICENSE:
 
 ```bash
 tar -xzf fodelta-<version>-aarch64-apple-darwin.tar.gz

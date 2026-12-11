@@ -76,7 +76,7 @@ Mac 上手工发布。
 
 ## macOS 产物
 
-产物是 `fodelta-<version>-<target>.tar.gz`，内含已签名的 `fodelta` 与 README/CHANGELOG/LICENSE：
+产物是 `fodelta-<version>-<target>.tar.gz`，内含已签名的 `fodelta`，以及中英文 README、`docs/`、CHANGELOG 与 LICENSE：
 
 ```bash
 tar -xzf fodelta-<version>-aarch64-apple-darwin.tar.gz
