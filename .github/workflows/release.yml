@@ -136,7 +136,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: linux-${{ matrix.target }}
-          path: dist/*
+          path: dist/*.tar.gz
           if-no-files-found: error
 
   windows:
@@ -281,7 +281,8 @@ jobs:
           set -euo pipefail
           rm -f dist/SHA256SUMS
           cd dist
-          sha256sum * > SHA256SUMS
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 \
+            | sort -z | xargs -0 sha256sum > SHA256SUMS
           cat SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
