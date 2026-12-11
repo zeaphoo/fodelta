@@ -35,8 +35,8 @@ VERSION=0.4.0 ./scripts/release-macos.sh aarch64-apple-darwin
 |---|---|
 | `MAC_APP_CERT_P12_BASE64` | `Developer ID Application` 证书 + 私钥导出的 `.p12`，base64。也接受 pi-star 使用的 `MAC_CERT_P12_BASE64` |
 | `MAC_APP_CERT_PASSWORD` | 上面的 `.p12` 密码。也接受 `MAC_CERT_PASSWORD` |
-| `MAC_INSTALLER_CERT_P12_BASE64` | `Developer ID Installer` 证书 + 私钥的 `.p12`，base64 |
-| `MAC_INSTALLER_CERT_PASSWORD` | 上面的 `.p12` 密码 |
+| `MAC_INSTALLER_CERT_P12_BASE64` | `Developer ID Installer` 证书 + 私钥的 `.p12`，base64。如果 Application 的 p12 里同时包含 Installer 身份，也可省略（workflow 会回退到 `MAC_CERT_P12_BASE64`） |
+| `MAC_INSTALLER_CERT_PASSWORD` | 上面的 `.p12` 密码；可回退到 `MAC_CERT_PASSWORD` |
 | `MAC_NOTARY_API_KEY_ID` | App Store Connect API Key 的 Key ID |
 | `MAC_NOTARY_API_ISSUER_ID` | App Store Connect API Key 的 Issuer ID |
 | `MAC_NOTARY_API_KEY_P8_BASE64` | API Key 的 `.p8` 文件内容，base64 |
