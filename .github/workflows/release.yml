@@ -131,7 +131,7 @@ jobs:
           version="${{ needs.verify.outputs.version }}"
           name="fodelta-${version}-${{ matrix.target }}"
           mkdir -p "dist/$name"
-          cp "target/${{ matrix.target }}/release/fodelta" README.md CHANGELOG.md LICENSE "dist/$name/"
+          cp "target/${{ matrix.target }}/release/fodelta" README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "dist/$name/"
           tar -czf "dist/$name.tar.gz" -C dist "$name"
       - uses: actions/upload-artifact@v4
         with:
@@ -163,7 +163,7 @@ jobs:
           $dir = "dist/$name"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           Copy-Item "target/x86_64-pc-windows-msvc/release/fodelta.exe" "$dir/"
-          Copy-Item README.md, CHANGELOG.md, LICENSE $dir
+          Copy-Item README.md, CHANGELOG.md, LICENSE-MIT, LICENSE-APACHE $dir
           Compress-Archive -Path $dir -DestinationPath "dist/$name.zip" -Force
       - uses: actions/upload-artifact@v4
         with:
