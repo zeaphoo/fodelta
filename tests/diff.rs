@@ -384,3 +384,75 @@ fn diff_filter_rejects_unknown_letters() {
     assert_eq!(output.status.code(), Some(2));
     assert!(stderr(&output).contains("--diff-filter"));
 }
+
+#[test]
+fn zero_requires_a_name_format() {
+    let repo = TestRepo::new();
+    seed(&repo);
+    let output = run(&repo, &["diff", "-z"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("-z requires"));
+}
+
+#[cfg(unix)]
+fn write_raw_path(repo: &TestRepo, name: &[u8], contents: &[u8]) {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    std::fs::write(repo.path().join(OsStr::from_bytes(name)), contents).expect("write raw path");
+}
+
+#[cfg(unix)]
+#[test]
+fn name_only_zero_keeps_paths_that_break_lines() {
+    let repo = TestRepo::new();
+    init(&repo);
+    write_raw_path(&repo, b"line\nbreak.txt", b"x\n");
+    write_raw_path(&repo, b"invalid-\xff-name.txt", b"y\n");
+
+    let output = run(&repo, &["diff", "--name-only", "-z"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let records: Vec<&[u8]> = output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|record| !record.is_empty())
+        .collect();
+    assert_eq!(records.len(), 2, "records: {records:?}");
+    assert!(records.contains(&&b"line\nbreak.txt"[..]));
+    assert!(records.contains(&&b"invalid-\xff-name.txt"[..]));
+}
+
+#[test]
+fn name_status_zero_reports_a_rename() {
+    let repo = TestRepo::new();
+    init(&repo);
+    seed_renamable(&repo);
+
+    let output = run(&repo, &["diff", "--name-status", "-z"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let records: Vec<&[u8]> = output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|record| !record.is_empty())
+        .collect();
+    assert_eq!(records.len(), 3, "records: {records:?}");
+    assert!(records[0].starts_with(b"R"), "records: {records:?}");
+    assert_eq!(records[1], b"old.txt");
+    assert_eq!(records[2], b"new.txt");
+}
+
+#[test]
+fn invalid_utf8_text_is_diffed_instead_of_hidden_as_binary() {
+    let repo = TestRepo::new();
+    init(&repo);
+    repo.write("latin1.txt", b"caf\xe9\n");
+    assert!(run(&repo, &["commit", "-m", "latin1"]).status.success());
+    repo.write("latin1.txt", b"caf\xe9s\n");
+
+    let output = run(&repo, &["diff"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    assert!(!text.contains("Binary files"), "{text}");
+    assert!(text.contains("-caf"), "{text}");
+    assert!(text.contains("+caf"), "{text}");
+}

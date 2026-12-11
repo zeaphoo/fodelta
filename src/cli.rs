@@ -20,7 +20,8 @@ use crate::history::{
 };
 use crate::ignore as ignore_rules;
 use crate::maintenance::{fsck as fsck_repo, gc as gc_repo};
-use crate::repo::Repository;
+use crate::repo::git_exclude::ExcludeTarget;
+use crate::repo::{Repository, git_exclude};
 use crate::safety as safety_store;
 use crate::util::path;
 use crate::util::time;
@@ -72,6 +73,15 @@ pub enum Command {
     Init {
         #[arg(value_name = "PATH")]
         path: Option<PathBuf>,
+
+        /// Add `.fodelta/` to the project's `.gitignore` instead of Git's
+        /// local exclude file.
+        #[arg(long, conflicts_with = "no_git_exclude")]
+        gitignore: bool,
+
+        /// Do not add `.fodelta/` to any Git ignore file.
+        #[arg(long = "no-git-exclude")]
+        no_git_exclude: bool,
     },
 
     /// Show working tree changes relative to HEAD.
@@ -147,6 +157,11 @@ pub enum Command {
         /// Show changed paths only.
         #[arg(long = "name-only")]
         name_only: bool,
+
+        /// Separate `--name-only` and `--name-status` records with NUL bytes
+        /// and print paths as raw bytes.
+        #[arg(short = 'z', long = "null")]
+        zero: bool,
 
         /// Number of context lines.
         #[arg(short = 'U', long = "unified", value_name = "N")]
@@ -319,13 +334,44 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode> {
     let start = resolve_start(&cwd)?;
 
     match command {
-        Command::Init { path } => {
+        Command::Init {
+            path,
+            gitignore,
+            no_git_exclude,
+        } => {
             let target = match path {
                 Some(path) if path.is_absolute() => path,
                 Some(path) => start.join(path),
                 None => start,
             };
             let repo = Repository::init(&target)?;
+            let exclude_target = if no_git_exclude {
+                ExcludeTarget::None
+            } else if gitignore {
+                ExcludeTarget::GitIgnore
+            } else {
+                ExcludeTarget::GitExclude
+            };
+            // The repository exists now; a Git problem is a warning, never a
+            // reason to undo or fail the init.
+            match git_exclude::apply(&repo.root, exclude_target) {
+                Ok(Some(exclusion)) if exclusion.added => {
+                    if !quiet {
+                        let shown = exclusion
+                            .path
+                            .strip_prefix(&repo.root)
+                            .unwrap_or(&exclusion.path);
+                        println!("Excluded {} in {}", git_exclude::PATTERN, shown.display());
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!(
+                        "fodelta: warning: could not add {} to Git's ignore files: {error}",
+                        git_exclude::PATTERN
+                    );
+                }
+            }
             if !quiet {
                 println!(
                     "Initialized empty fodelta repository in {}",
@@ -355,6 +401,7 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode> {
             stat,
             name_status,
             name_only,
+            zero,
             unified,
             exit_code,
             ignore_all_space,
@@ -372,6 +419,7 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode> {
             stat,
             name_status,
             name_only,
+            zero,
             unified,
             exit_code,
             ignore_all_space,
@@ -558,6 +606,7 @@ fn cmd_diff(
     stat: bool,
     name_status: bool,
     name_only: bool,
+    zero: bool,
     unified: Option<u32>,
     exit_code: bool,
     ignore_all_space: bool,
@@ -593,6 +642,11 @@ fn cmd_diff(
         }
         None => None,
     };
+    if zero && !name_status && !name_only {
+        return Err(FodeltaError::Config(
+            "-z requires --name-only or --name-status".to_string(),
+        ));
+    }
     let selected = [stat, name_status, name_only]
         .iter()
         .filter(|value| **value)
@@ -635,9 +689,7 @@ fn cmd_diff(
     }
 
     if name_only {
-        for change in &changes {
-            println!("{}", path::display(&change.path));
-        }
+        print_name_only(&changes, zero);
         return Ok(if exit_code {
             ExitCode::Diff
         } else {
@@ -645,19 +697,7 @@ fn cmd_diff(
         });
     }
     if name_status {
-        for change in &changes {
-            if change.kind == FileChangeKind::Renamed {
-                let old = change.old_path.as_deref().unwrap_or(&change.path);
-                println!(
-                    "R{}\t{}\t{}",
-                    change.similarity.unwrap_or(100),
-                    path::display(old),
-                    path::display(&change.path)
-                );
-            } else {
-                println!("{}\t{}", change.kind.letter(), path::display(&change.path));
-            }
-        }
+        print_name_status(&changes, zero);
         return Ok(if exit_code {
             ExitCode::Diff
         } else {
@@ -751,6 +791,68 @@ fn cmd_diff(
     } else {
         Ok(ExitCode::Success)
     }
+}
+
+fn print_name_only(changes: &[FileChange], zero: bool) {
+    if !zero {
+        for change in changes {
+            println!("{}", path::display(&change.path));
+        }
+        return;
+    }
+    let mut out = Vec::new();
+    for change in changes {
+        out.extend_from_slice(&change.path);
+        out.push(0);
+    }
+    write_raw(&out);
+}
+
+fn print_name_status(changes: &[FileChange], zero: bool) {
+    if !zero {
+        for change in changes {
+            if change.kind == FileChangeKind::Renamed {
+                let old = change.old_path.as_deref().unwrap_or(&change.path);
+                println!(
+                    "R{}\t{}\t{}",
+                    change.similarity.unwrap_or(100),
+                    path::display(old),
+                    path::display(&change.path)
+                );
+            } else {
+                println!("{}\t{}", change.kind.letter(), path::display(&change.path));
+            }
+        }
+        return;
+    }
+    let mut out = Vec::new();
+    for change in changes {
+        if change.kind == FileChangeKind::Renamed {
+            let old = change.old_path.as_deref().unwrap_or(&change.path);
+            out.extend_from_slice(format!("R{}", change.similarity.unwrap_or(100)).as_bytes());
+            out.push(0);
+            out.extend_from_slice(old);
+            out.push(0);
+            out.extend_from_slice(&change.path);
+            out.push(0);
+        } else {
+            out.push(change.kind.letter() as u8);
+            out.push(0);
+            out.extend_from_slice(&change.path);
+            out.push(0);
+        }
+    }
+    write_raw(&out);
+}
+
+/// Write bytes without formatting. With the default SIGPIPE behaviour restored
+/// on Unix, a closed reader terminates the process before this returns; the
+/// ignored error covers platforms without SIGPIPE.
+fn write_raw(bytes: &[u8]) {
+    use std::io::Write;
+    let stdout = std::io::stdout();
+    let mut lock = stdout.lock();
+    let _ = lock.write_all(bytes).and_then(|()| lock.flush());
 }
 
 fn plural<'a>(count: usize, singular: &'a str, plural: &'a str) -> &'a str {

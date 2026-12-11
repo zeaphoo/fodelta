@@ -64,6 +64,9 @@ fodelta ignore check src/main.rs    # 输出 not ignored
 
 ## 与 git 的差异
 
-- 不支持 `.git/info/exclude`、全局 gitignore、`.ignore`。
+- 不读取 `.git/info/exclude`、全局 gitignore、`.ignore` 作为忽略来源。
+- 但 `init` 会把 `.fodelta/` 写进 Git 的本地 exclude（默认 `.git/info/exclude`，
+  `--gitignore` 改为 `<root>/.gitignore`，`--no-git-exclude` 完全不写），避免 `.fodelta/`
+  出现在 `git status` 或 `git add -A` 中；这只是写给 Git 的，不影响 fodelta 的扫描。
 - 不支持 `git add -f`；用 `.gitignore` 中的 `!path` 表达显式纳入。
 - 内置排除 `.fodelta/`、`.git/` 与嵌套 fodelta 仓库，不能被取反。

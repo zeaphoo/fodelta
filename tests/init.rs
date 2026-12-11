@@ -126,3 +126,98 @@ fn discovery_works_from_a_subdirectory_with_dash_c() {
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     assert_eq!(stdout(&output), "Grace\n");
 }
+
+#[test]
+fn init_excludes_fodelta_in_gits_local_exclude() {
+    let repo = TestRepo::new();
+    std::fs::create_dir_all(repo.path_of(".git/info")).unwrap();
+    std::fs::write(repo.path_of(".git/info/exclude"), "*.log\n").unwrap();
+
+    let output = run(&repo, &["init"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        repo.read(".git/info/exclude"),
+        b"*.log\n.fodelta/\n",
+        "existing lines must be kept"
+    );
+    assert!(
+        stdout(&output).contains("Excluded .fodelta/ in .git/info/exclude"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn init_does_not_repeat_an_existing_exclude() {
+    let repo = TestRepo::new();
+    std::fs::create_dir_all(repo.path_of(".git/info")).unwrap();
+    assert!(run(&repo, &["init"]).status.success());
+    std::fs::remove_dir_all(repo.path_of(".fodelta")).unwrap();
+    assert!(run(&repo, &["init"]).status.success());
+
+    let exclude = String::from_utf8(repo.read(".git/info/exclude")).unwrap();
+    assert_eq!(exclude.matches(".fodelta/").count(), 1, "{exclude}");
+}
+
+#[test]
+fn init_gitignore_option_writes_the_project_file() {
+    let repo = TestRepo::new();
+    let output = run(&repo, &["init", "--gitignore"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(repo.read(".gitignore"), b".fodelta/\n");
+    assert!(!repo.exists(".git/info/exclude"));
+    assert!(
+        stdout(&output).contains("Excluded .fodelta/ in .gitignore"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn init_no_git_exclude_writes_nothing() {
+    let repo = TestRepo::new();
+    std::fs::create_dir_all(repo.path_of(".git/info")).unwrap();
+    let output = run(&repo, &["init", "--no-git-exclude"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(!repo.exists(".git/info/exclude"));
+    assert!(!repo.exists(".gitignore"));
+}
+
+#[test]
+fn init_outside_git_creates_no_ignore_file() {
+    let repo = TestRepo::new();
+    assert!(run(&repo, &["init"]).status.success());
+    assert!(!repo.exists(".gitignore"));
+}
+
+#[test]
+fn init_follows_a_worktree_git_file_to_the_common_dir() {
+    let repo = TestRepo::new();
+    let git_dir = repo.path_of(".git/worktrees/wt");
+    std::fs::create_dir_all(repo.path_of(".git/info")).unwrap();
+    std::fs::create_dir_all(&git_dir).unwrap();
+    std::fs::write(git_dir.join("commondir"), "../..\n").unwrap();
+    std::fs::create_dir_all(repo.path_of("checkout")).unwrap();
+    std::fs::write(
+        repo.path_of("checkout/.git"),
+        format!("gitdir: {}\n", git_dir.display()),
+    )
+    .unwrap();
+
+    let output = run(&repo, &["init", "checkout"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let exclude = String::from_utf8(repo.read(".git/info/exclude")).unwrap();
+    assert!(exclude.contains(".fodelta/"), "{exclude}");
+}
+
+#[test]
+fn gitignore_and_no_git_exclude_conflict() {
+    let repo = TestRepo::new();
+    let output = run(&repo, &["init", "--gitignore", "--no-git-exclude"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("cannot be used with"),
+        "{}",
+        stderr(&output)
+    );
+}

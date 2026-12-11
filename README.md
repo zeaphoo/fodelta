@@ -12,10 +12,11 @@ an agent loop, simple enough that a human never has to think about staging.
 
 - **Checkpoint fast** — commit the whole directory, or only the paths you just touched.
 - **See what changed** — worktree↔HEAD, worktree↔rev, rev↔rev; Git-style diff headers, rename
-  detection, histogram, whitespace filters.
+  detection, histogram, whitespace filters, and NUL-separated raw paths (`-z`) for scripts.
 - **Nothing gets lost** — automatic safety snapshots before overwriting, append-only rollback,
   `fsck` and `gc`.
 - **Git-inspired, minus the ceremony** — reuses `.gitignore`, drops the index, branches and merges.
+  `init` also adds `.fodelta/` to the work tree's local Git exclude, so a Git checkout stays clean.
 - **One Rust binary** — BLAKE3 content addressing, zstd compression, atomic refs.
 
 ## 简介
@@ -43,12 +44,13 @@ an agent loop, simple enough that a human never has to think about staging.
 
 - **选择性提交**：`fodelta commit -m "..." -- docs/ README.md` 只提交指定路径，其余修改留在工作区。
 - **全量快照**：不带路径的 `commit` 记录全部非忽略变更，包括未跟踪的新文件。
-- **只看 `.gitignore`**：不维护 `.fodelta/info/exclude`，不读取 `.ignore` 或全局 gitignore。
+- **只看 `.gitignore`**：不读取 `.ignore` 或全局 gitignore；`init` 会把 `.fodelta/` 写进 Git 的
+  本地 exclude，避免 `git status` 与 `git add -A` 把对象库带上。
 - **历史只前进**：没有 `reset`；回退用 `rollback` 追加新提交，旧历史始终可追溯。
 - **可恢复**：覆盖未提交内容前自动创建 safety 快照，`fodelta safety` 可列出并恢复。
 - **可靠存储**：BLAKE3 内容寻址、zstd 压缩、tree 去重、原子引用更新、进程锁、`fsck`/`gc`。
 - **三种 diff**：工作区 ↔ HEAD、工作区 ↔ 版本、版本 ↔ 版本；Git 风格文件头、重命名检测、
-  histogram、空白忽略与 no-newline 标记。
+  histogram、空白忽略、no-newline 标记，以及供脚本消费的 NUL 分隔原始路径（`-z`）。
 
 ## 安装
 

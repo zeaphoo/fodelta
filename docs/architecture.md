@@ -36,7 +36,9 @@
 
 - 不带路径：扫描全部非忽略文件（含未跟踪新文件）。
 - 带路径：以父树为基底，只替换选中路径的工作区状态；未选中路径保持父提交内容。
-- 忽略规则只来自各级 `.gitignore`；已提交文件优先于后续忽略规则。
+- 忽略规则只来自各级 `.gitignore`；已提交文件优先于后续忽略规则。`init` 会把 `.fodelta/`
+  追加到 Git 的本地 exclude（或 `.gitignore`），但这只是避免污染 Git 工作区，不改变
+  fodelta 自己的忽略来源。
 - 结果树与父树相同则拒绝，`--allow-empty` 除外。
 
 ## 状态与 diff
@@ -52,8 +54,8 @@
 
 树级比较按路径归并；删除+新增先做精确重命名（R100），再按行相似度（默认阈值 50）做近似重命名。文本使用
 `similar`（Myers/Patience/Histogram）生成 Git 风格 unified diff：`diff --git`、`index`、
-`/dev/null`、`\ No newline at end of file`、单行 hunk 省略 `,1`。二进制按 NUL/UTF-8 判定，
-只输出提示；`-w`/`-b`/`--ignore-space-at-eol` 通过规范化比较键实现空白忽略。
+`/dev/null`、`\ No newline at end of file`、单行 hunk 省略 `,1`。二进制按 git 的启发式判定：
+前 8000 字节含 NUL；不是合法 UTF-8 的文本仍按 lossy 文本比较，只输出提示；`-w`/`-b`/`--ignore-space-at-eol` 通过规范化比较键实现空白忽略。
 
 ## 回退与安全
 

@@ -149,6 +149,21 @@ pub fn run(cli: cli::Cli) -> Result<ExitCode> {
     cli::dispatch(cli)
 }
 
+/// Restore the platform's default `SIGPIPE` behaviour.
+///
+/// Rust ignores `SIGPIPE` at startup, so a write to a closed pipe returns
+/// `EPIPE` and `println!` panics. Command line tools such as `fodelta log |
+/// head` should instead terminate quietly, as Git does. On platforms without
+/// `SIGPIPE` this is a no-op.
+pub fn install_sigpipe_default() {
+    #[cfg(unix)]
+    // SAFETY: `signal` only installs the process-wide default disposition for
+    // `SIGPIPE`; the handler is `SIG_DFL`, which needs no Rust state.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

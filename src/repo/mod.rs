@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod discover;
+pub mod git_exclude;
 pub mod init;
 pub mod lock;
 pub mod refs;

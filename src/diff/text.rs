@@ -47,11 +47,13 @@ enum Tag {
     Insert(usize),
 }
 
+/// Git's binary heuristic: a NUL byte in the first 8000 bytes.
+///
+/// Text that is not valid UTF-8 is still text; the renderer converts it with
+/// `from_utf8_lossy`, so invalid sequences become U+FFFD instead of turning the
+/// whole file into an opaque `Binary files ... differ` line.
 pub fn is_binary(bytes: &[u8]) -> bool {
-    if bytes.iter().take(8000).any(|byte| *byte == 0) {
-        return true;
-    }
-    std::str::from_utf8(bytes).is_err()
+    bytes.iter().take(8000).any(|byte| *byte == 0)
 }
 
 /// Render a unified diff with `context` lines around each hunk.
@@ -338,7 +340,7 @@ mod tests {
     #[test]
     fn detects_binary_and_invalid_utf8() {
         assert!(is_binary(b"a\0b"));
-        assert!(is_binary(&[0xff, 0xfe]));
+        assert!(!is_binary(&[0xff, 0xfe]));
         assert!(!is_binary(b"hello\n"));
     }
 }

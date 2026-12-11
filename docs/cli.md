@@ -14,12 +14,24 @@ fodelta [-C <DIR>] [--color auto|always|never] [--jobs N] [-q] <command>
 ## init
 
 ```bash
-fodelta init            # 在当前目录初始化
-fodelta init notes/     # 在 notes/ 初始化
+fodelta init                 # 在当前目录初始化
+fodelta init notes/          # 在 notes/ 初始化
+fodelta init --gitignore     # 把 .fodelta/ 写进项目 .gitignore
+fodelta init --no-git-exclude # 不修改任何 Git 忽略文件
 ```
 
 创建 `.fodelta/`（`HEAD`、`config.toml`、`objects/`、`refs/heads/`、`logs/`），不创建首个提交。
 不允许在已有仓库内部初始化。
+
+目标位于 Git 工作区时（`.git` 目录，或 worktree / submodule 的 `.git` 文件），默认把
+`.fodelta/` 追加到该仓库的本地忽略文件 `.git/info/exclude`：`git status` 立刻保持干净，
+且不会修改任何受版本控制的文件。符号链接形式的 `.git` 与 `commondir` 指向的共享 Git 目录
+同样会解析。
+
+- `--gitignore`：改写 `<root>/.gitignore`，适合希望排除规则随检出一同分发的场景；如果
+  `.gitignore` 已受跟踪，这个改动本身会出现在 Git 与 fodelta 的 diff 里。
+- `--no-git-exclude`：完全不动 Git 配置；此时需要调用方自行过滤 `.fodelta/`。
+- 两个选项互斥。写入失败只输出警告，不会让刚创建的仓库失败；重复初始化不会重复追加。
 
 ## status
 
@@ -79,6 +91,7 @@ fodelta diff HEAD~3 HEAD           # 版本 ↔ 版本
 fodelta diff --stat
 fodelta diff --name-status
 fodelta diff --name-only
+fodelta diff --name-status -z    # NUL 分隔、路径按原始字节输出
 fodelta diff -U0 -- src/
 fodelta diff --exit-code
 ```
@@ -86,7 +99,12 @@ fodelta diff --exit-code
 - 默认比较整个仓库的 `HEAD` 与工作区。
 - 一个版本：该版本 ↔ 工作区；两个版本：版本 ↔ 版本。
 - `--stat`、`--name-status`、`--name-only` 互斥。
-- 文本输出 unified diff；二进制文件输出 `Binary files ... differ`。
+- 文本输出 unified diff；二进制文件输出 `Binary files ... differ`。二进制判定与 git 一致：
+  前 8000 字节含 NUL 即视为二进制。不是合法 UTF-8 的文本仍按文本比较，非法字节在输出中
+  替换为 U+FFFD，而不是整份文件退化成 `Binary files`。
+- `-z`/`--null` 只与 `--name-only` 或 `--name-status` 搭配：记录之间用 NUL 分隔，路径按
+  原始字节写出，不做引用或转义，因此换行、制表符、非 UTF-8 文件名也能被脚本无损解析。
+  `--name-status -z` 的记录顺序为 `状态\0路径\0`，重命名是 `R<相似度>\0旧路径\0新路径\0`。
 - `--exit-code`：有差异返回 1，无差异返回 0；其他错误返回 2。
 - 路径过滤使用 `-- <path>`，按路径组件前缀匹配，不支持 glob。
 
