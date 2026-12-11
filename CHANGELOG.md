@@ -1,5 +1,22 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- fodelta is now licensed under Apache-2.0 only.
+- Documentation is available in English and Chinese, with English as the default. The README now
+  focuses on the motivation, core architecture, installation and usage; development details moved
+  to a dedicated guide.
+
+### 中文
+
+**变更**
+
+- fodelta 改为仅使用 Apache-2.0 许可。
+- 文档提供英文和中文版本，默认英文；README 聚焦出发点、核心架构、安装与使用，开发细节移到
+  独立文档。
+
 ## [0.3.1] - 2026-12-11
 
 ### Added

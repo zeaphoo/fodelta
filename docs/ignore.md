@@ -1,19 +1,23 @@
-# 忽略规则
+# Ignore rules
 
-fodelta 只读取项目内的 `.gitignore`，不维护 `.fodelta/info/exclude`，也不读取
-`.ignore`、`.git/info/exclude` 或用户全局 git 忽略文件。
+**English** · [简体中文](ignore.zh-CN.md)
 
-## 规则来源与优先级
+fodelta reads only `.gitignore` files inside the project. It does not maintain
+`.fodelta/info/exclude`, and does not read `.ignore`, `.git/info/exclude` or a global Git ignore
+file.
 
-- 仓库内各级 `.gitignore`，规则相对该文件所在目录。
-- 距离文件更近的 `.gitignore` 优先；同一文件中后出现的规则覆盖先出现的规则。
-- `.gitignore` 本身是普通文件，默认会被提交；如果不想提交它，需要另行忽略。
-- fodelta 不会自动修改 `.gitignore`。
+## Sources and precedence
 
-## 基本语法
+- Every `.gitignore` in the repository; rules are relative to the file's directory.
+- The closest `.gitignore` wins; within one file, later rules override earlier ones.
+- `.gitignore` itself is a normal file and is committed by default. Ignore it separately if you do
+  not want that.
+- fodelta never modifies `.gitignore`.
+
+## Syntax
 
 ```gitignore
-# 注释
+# comment
 *.log
 !important.log
 build/
@@ -21,52 +25,55 @@ build/
 \#literal
 ```
 
-- `!` 取反，可用于重新纳入被忽略的文件。
-- 结尾 `/` 只匹配目录。
-- `**` 跨目录匹配。
-- `\` 转义特殊字符。
+- `!` negates a rule and can re-include an ignored file.
+- A trailing `/` matches directories only.
+- `**` matches across directories.
+- `\` escapes special characters.
 
-## 已提交文件优先
+## Tracked files win
 
-已存在于 `HEAD` 的文件不受后续忽略规则影响：
+Files already present in `HEAD` are not affected by later ignore rules:
 
 ```bash
 fodelta commit -m "track build.log"
 echo '*.log' >> .gitignore
-fodelta status          # build.log 仍然被跟踪
+fodelta status          # build.log is still tracked
 ```
 
-只有从未被提交过的忽略文件才会被隐藏和跳过。
+Only ignored files that were never committed are hidden and skipped.
 
-## 提交被忽略的文件
+## Committing an ignored file
 
-默认提交和 `commit -- <path>` 都不会提交未跟踪的忽略文件。显式指定时会报错：
+A normal commit and `commit -- <path>` both refuse an untracked ignored file. Naming it explicitly
+fails:
 
 ```text
 fodelta: path is ignored: secret.env (add '!secret.env' to .gitignore to track it)
 ```
 
-需要跟踪时，在 `.gitignore` 中加一条取反规则：
+To track it, add a negation rule:
 
 ```gitignore
 !secret.env
 ```
 
-## 诊断
+## Diagnostics
 
 ```bash
-fodelta ignore list                 # 列出生效的 .gitignore 与规则
-fodelta ignore check target/app     # 解释某个路径是否被忽略
-fodelta ignore check src/main.rs    # 输出 not ignored
+fodelta ignore list                 # list the .gitignore files and rules in effect
+fodelta ignore check target/app     # explain whether a path is ignored
+fodelta ignore check src/main.rs    # prints "not ignored"
 ```
 
-`ignore check` 会输出命中的模式与来源文件。`ignore add` 不存在：忽略规则只能由用户编辑 `.gitignore`。
+`ignore check` prints the matching pattern and its source file. There is no `ignore add`: rules are
+edited in `.gitignore`.
 
-## 与 git 的差异
+## Differences from Git
 
-- 不读取 `.git/info/exclude`、全局 gitignore、`.ignore` 作为忽略来源。
-- 但 `init` 会把 `.fodelta/` 写进 Git 的本地 exclude（默认 `.git/info/exclude`，
-  `--gitignore` 改为 `<root>/.gitignore`，`--no-git-exclude` 完全不写），避免 `.fodelta/`
-  出现在 `git status` 或 `git add -A` 中；这只是写给 Git 的，不影响 fodelta 的扫描。
-- 不支持 `git add -f`；用 `.gitignore` 中的 `!path` 表达显式纳入。
-- 内置排除 `.fodelta/`、`.git/` 与嵌套 fodelta 仓库，不能被取反。
+- fodelta does not use `.git/info/exclude`, a global Git ignore, or `.ignore` as ignore sources.
+- `init` writes `.fodelta/` to Git's local exclude by default (`.git/info/exclude`; `--gitignore`
+  uses `<root>/.gitignore`, and `--no-git-exclude` writes nothing) so `.fodelta/` does not appear in
+  `git status` or `git add -A`. That file is for Git only and does not affect fodelta's scan.
+- There is no `git add -f`; use a `!path` rule in `.gitignore`.
+- `.fodelta/`, `.git/` and nested fodelta repositories are always excluded and cannot be
+  re-included.

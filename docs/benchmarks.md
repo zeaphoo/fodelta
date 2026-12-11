@@ -1,35 +1,37 @@
 # Benchmarks
 
-环境：Linux x86_64，release profile（`lto = "thin"`），`cargo bench -- --quick`。
-数值是 criterion 的快速模式结果，用于回归对比，不作为最终性能承诺。
+**English** · [简体中文](benchmarks.zh-CN.md)
 
-| 基准 | 规模 | 结果 |
-|------|------|------|
-| `render_unified_5k_lines` | 5,000 行单文件 diff | 约 140 µs |
-| `status_1k_clean` | 1,000 文件、无变更、热 stat-cache | 约 3.9 ms |
-| `commit_noop_1k` | 1,000 文件、无变更提交（只检查不写对象） | 约 4.8 ms |
+Environment: Linux x86_64, release profile (`lto = "thin"`), `cargo bench -- --quick`. These are
+criterion's quick-mode numbers for regression comparison, not a performance guarantee.
 
-按线性外推，2 万文件的干净 `status` 约 80 ms，低于设计目标 150 ms；正式验收见
-`openspec/changes/archive/2026-11-01-add-fodelta-core/tasks.md` 的 9.3。
+| Benchmark | Size | Result |
+|---|---|---|
+| `render_unified_5k_lines` | one 5,000-line file diff | about 140 µs |
+| `status_1k_clean` | 1,000 files, no changes, warm stat cache | about 3.9 ms |
+| `commit_noop_1k` | 1,000 files, no changes (checks only, writes no objects) | about 4.8 ms |
 
-运行：
+A clean 20,000-file `status` extrapolates to about 80 ms, below the 150 ms target. The formal
+acceptance is in `openspec/changes/archive/2026-11-01-add-fodelta-core/tasks.md`, item 9.3.
+
+Run:
 
 ```bash
 cargo bench --bench diff -- --quick
 cargo bench --bench status -- --quick
 ```
 
-## 20k 文件实测
+## 20k files, measured
 
-`./scripts/perf-20k.sh`（release，20,000 个小文件，首次全量提交）：
+`./scripts/perf-20k.sh` (release, 20,000 small files, first full commit):
 
 ```text
-commit:   1.80 s     # 首次提交，需要哈希/压缩全部 20k 文件
-status:   0.10 s     # 热 stat-cache，无变更
-noop:     0.11 s     # 无变化提交，只做 stat-cache 命中检查
-commit-x: 0.24 s     # 只提交 data/file-42.txt
+commit:   1.80 s     # first commit hashes/compresses all 20k files
+status:   0.10 s     # warm stat cache, no changes
+noop:     0.11 s     # no-change commit, only stat-cache hits
+commit-x: 0.24 s     # commit only data/file-42.txt
 log:      0.00 s     # log -n 50
 ```
 
-`status` 低于 150 ms 目标；首次全量提交受文件数量与磁盘影响，明显高于“100 个变更文件
-< 400 ms”的目标场景，但不属于同一基准。
+`status` stays below the 150 ms target. The first full commit depends on file count and disk, and
+is well above the “100 changed files < 400 ms” scenario; it is not the same benchmark.

@@ -1,90 +1,104 @@
-# 架构
+# Architecture
 
-## 总览
+**English** · [简体中文](architecture.zh-CN.md)
+
+## Overview
 
 ```text
-工作区 ──扫描/忽略──▶ 内存 path→(mode, oid) ──build_trees──▶ tree/commit 对象
+worktree ──scan/ignore──▶ in-memory path→(mode, oid) ──build_trees──▶ tree/commit objects
    │                                                        │
-   └── stat-cache（仅缓存）                                  └── refs/heads/main
+   └── stat-cache (cache only)                               └── refs/heads/main
 ```
 
-## 对象模型
+## Object model
 
-- **blob**：文件字节；符号链接以目标文本作为内容。
-- **tree**：单层目录，条目按名称字节序排序；条目含 mode、kind、oid、name。
-- **commit**：tree + 唯一 parent + author + 版本头 + UTF-8 消息。
+- **blob** — file bytes; a symlink stores its target text as the blob content.
+- **tree** — one directory level, entries sorted by name bytes; each entry has mode, kind, oid
+  and name.
+- **commit** — tree + exactly one parent + author + format header + UTF-8 message.
 
-对象先编码为 `<type> <len>\n<payload>`，再用 BLAKE3 计算 oid，最后 zstd 压缩存储：
-`.fodelta/objects/<oid[0..2]>/<oid[2..]>`。
+Objects are encoded as `<type> <len>\n<payload>`, hashed with BLAKE3, then zstd-compressed and
+stored at `.fodelta/objects/<oid[0..2]>/<oid[2..]>`.
 
-## 磁盘布局
+## Disk layout
 
 ```text
 .fodelta/
 ├── HEAD                 # ref: refs/heads/main
 ├── config.toml          # format_version = 1
 ├── objects/             # loose objects
-├── refs/heads/main      # 提交 oid
-├── stat-cache           # path → (oid, stat)，纯缓存
-├── logs/safety          # 安全快照记录
-└── lock                 # 进程锁
+├── refs/heads/main      # commit oid
+├── stat-cache           # path → (oid, stat), pure cache
+├── logs/safety          # safety snapshot records
+└── lock                 # process lock
 ```
 
-## 提交
+## Commits
 
-没有持久化 index。`commit` 以工作区为输入：
+There is no persistent index. `commit` takes the working tree as its input:
 
-- 不带路径：扫描全部非忽略文件（含未跟踪新文件）。
-- 带路径：以父树为基底，只替换选中路径的工作区状态；未选中路径保持父提交内容。
-- 忽略规则只来自各级 `.gitignore`；已提交文件优先于后续忽略规则。`init` 会把 `.fodelta/`
-  追加到 Git 的本地 exclude（或 `.gitignore`），但这只是避免污染 Git 工作区，不改变
-  fodelta 自己的忽略来源。
-- 结果树与父树相同则拒绝，`--allow-empty` 除外。
+- Without paths: scan every non-ignored file, including untracked new files.
+- With paths: start from the parent tree and replace only the selected paths; everything else keeps
+  the parent's content.
+- Ignore rules come only from `.gitignore` files. Tracked files win over later ignore rules.
+  `init` appends `.fodelta/` to Git's local exclude (or `.gitignore`), but that only keeps Git
+  clean; it does not change fodelta's own ignore sources.
+- A tree identical to the parent is rejected unless `--allow-empty` is given.
 
-## 状态与 diff
+## Status and diff
 
-`status` 比较 HEAD 树与工作区：新增 / 修改 / 删除。stat-cache 仅用于跳过未变化文件的
-哈希；`status` 本身不写缓存。
+`status` compares the HEAD tree with the worktree: added, modified, deleted. The stat cache only
+skips hashing unchanged files; `status` itself does not write the cache.
 
-`diff` 有三种视角：
+`diff` has three views:
 
-- `diff`：HEAD ↔ 工作区
-- `diff <rev>`：版本 ↔ 工作区
-- `diff <rev1> <rev2>`：版本 ↔ 版本
+- `diff` — HEAD ↔ worktree
+- `diff <rev>` — revision ↔ worktree
+- `diff <rev1> <rev2>` — revision ↔ revision
 
-树级比较按路径归并；删除+新增先做精确重命名（R100），再按行相似度（默认阈值 50）做近似重命名。文本使用
-`similar`（Myers/Patience/Histogram）生成 Git 风格 unified diff：`diff --git`、`index`、
-`/dev/null`、`\ No newline at end of file`、单行 hunk 省略 `,1`。二进制按 git 的启发式判定：
-前 8000 字节含 NUL；不是合法 UTF-8 的文本仍按 lossy 文本比较，只输出提示；`-w`/`-b`/`--ignore-space-at-eol` 通过规范化比较键实现空白忽略。
+Tree comparison merges by path. Deletions and additions first get exact rename detection (R100),
+then line-similarity detection (default threshold 50). Text is rendered with `similar`
+(Myers/Patience/Histogram) as a Git-style unified diff: `diff --git`, `index`, `/dev/null`,
+`\ No newline at end of file`, and a one-line hunk omits `,1`. Binary detection follows Git: a NUL
+byte in the first 8000 bytes. Text that is not valid UTF-8 is still compared as lossy text.
+`-w`/`-b`/`--ignore-space-at-eol` normalize the comparison keys.
 
-## 符号链接
+## Symlinks
 
-符号链接在对象库中是一个普通 blob：内容是链接目标文本，tree 中的模式为 `120000`。落盘与比较
-由 `core.symlinks` 控制，语义与 Git 一致：
+A symlink is an ordinary blob whose content is the target text, with mode `120000` in the tree.
+Checking it out and comparing it is controlled by `core.symlinks`, matching Git:
 
-- `true`：恢复为真实链接；Windows 上创建失败会返回带提示的错误。
-- `false`：恢复为内容等于目标文本的普通文件。工作区扫描、状态、差异与提交都把该普通文件
-  重新解释为 `120000` 链接（内容比较而非类型比较），因此不会在每次提交时退化成普通文件。
+- `true` — restore a real link; on Windows, a failed creation returns an error with a hint.
+- `false` — restore a plain file containing the target text. Scan, status, diff and commit
+  reinterpret that file as a `120000` link (content comparison, not type comparison), so it never
+  degrades into a regular file across checkpoints.
 
-`init` 通过一次实际创建探测该能力并记录结果；已有仓库缺少配置时默认 `true`。
+`init` probes the capability by actually creating a link and records the result. Existing
+repositories without the key default to `true`.
 
-## 回退与安全
+## Restore and rollback
 
-- `restore`：把版本写回工作区，不改历史。
-- `rollback`：追加一个树等于目标版本的新提交，再同步工作区；历史只增不减。
-- 没有 `reset`、detached HEAD、分支或合并提交。
-- 覆盖未提交内容前生成 safety commit，记录在 `logs/safety`；GC 在保留期内将其视为根。
+- `restore` — write a revision back into the worktree; history is unchanged.
+- `rollback` — append a new commit whose tree equals the target revision, then synchronize the
+  worktree. History only grows.
+- There is no `reset`, detached HEAD, branch or merge commit.
+- Before overwriting uncommitted content, a safety commit is written to `logs/safety`; GC treats
+  safety snapshots inside their retention window as roots.
 
-## 不变量
+## Invariants
 
-- 提交不可变；`refs/heads/main` 只移动到以当前 HEAD 为父的新提交。
-- 每个非根提交恰好一个 parent。
-- tree 条目严格按名称字节序排列，名称不能为空、`.`、`..`、含 `/` 或 NUL。
-- 路径为相对仓库根的 `/` 分隔字节串；恢复拒绝绝对路径、`..` 与符号链接穿透。
+- Commits are immutable; `refs/heads/main` only moves to a new commit whose parent is the current
+  HEAD.
+- Every non-root commit has exactly one parent.
+- Tree entries are strictly sorted by name bytes; names cannot be empty, `.`, `..`, contain `/` or
+  NUL.
+- Paths are `/`-separated byte strings relative to the repository root; restore rejects absolute
+  paths, `..`, and symlink traversal.
 
-## 可靠性
+## Reliability
 
-- 写命令持有 `.fodelta/lock` 排他锁；进程崩溃自动释放。
-- 对象先写、引用后更新；引用更新使用临时文件 + fsync + rename。
-- `core.fsync = refs|all|none` 控制对象持久化强度。
-- `fsck` 校验引用、父链、树、blob 哈希；`gc` 按 HEAD 祖先链与保留期内 safety 做可达性回收。
+- Mutating commands hold an exclusive `.fodelta/lock`; a crashed process releases it automatically.
+- Objects are written before refs; a ref update uses a temporary file, fsync and rename.
+- `core.fsync = refs|all|none` controls durability.
+- `fsck` verifies refs, parent chains, trees and blob hashes; `gc` collects unreachable objects
+  based on HEAD ancestors and safety snapshots inside the retention window.

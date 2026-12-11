@@ -20,3 +20,13 @@ Every user-visible change must be recorded in the `Unreleased` section of `CHANG
   the version's `CHANGELOG.md` section, so it must exist and be non-empty. Check that the workflow
   succeeds and the GitHub Release contains every artifact, `SHA256SUMS`, and readable notes; never
   leave a tag whose release failed or whose notes are empty.
+
+## Documentation
+
+- `README.md` is the English landing page; `README.zh-CN.md` is the Chinese mirror.
+- Every user-facing document under `docs/` has an English `X.md` and a Chinese `X.zh-CN.md`, with
+  links to each other at the top. English is the default.
+- Update both languages in the same change, and keep their content equivalent.
+- Keep the README focused on the motivation, core architecture, installation and usage. Project
+  layout and contributor details belong in `docs/development.md`.
+- The project is licensed under Apache-2.0 with a single `LICENSE` file.

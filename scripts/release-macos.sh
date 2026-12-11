@@ -65,7 +65,7 @@ trap 'rm -rf "$WORK"' EXIT
 STAGE="$WORK/fodelta-${VERSION}-${TARGET}"
 mkdir -p "$STAGE"
 cp "$BIN" "$STAGE/fodelta"
-cp "$ROOT/README.md" "$ROOT/CHANGELOG.md" "$ROOT/LICENSE-MIT" "$ROOT/LICENSE-APACHE" "$STAGE/"
+cp "$ROOT/README.md" "$ROOT/CHANGELOG.md" "$ROOT/LICENSE" "$STAGE/"
 chmod 755 "$STAGE/fodelta"
 codesign --force --options runtime --timestamp --sign "$APP_IDENTITY" "$STAGE/fodelta"
 codesign --verify --strict --verbose=2 "$STAGE/fodelta"
