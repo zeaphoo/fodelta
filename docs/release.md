@@ -6,8 +6,8 @@
 |---|---|
 | Linux x86_64（musl 静态） | `fodelta-<version>-x86_64-unknown-linux-musl.tar.gz` |
 | Linux arm64（musl 静态） | `fodelta-<version>-aarch64-unknown-linux-musl.tar.gz` |
-| macOS arm64 | `fodelta-<version>-aarch64-apple-darwin.pkg` |
-| macOS x86_64 | `fodelta-<version>-x86_64-apple-darwin.pkg` |
+| macOS arm64 | `fodelta-<version>-aarch64-apple-darwin.tar.gz` |
+| macOS x86_64 | `fodelta-<version>-x86_64-apple-darwin.tar.gz` |
 | Windows x64 | `fodelta-<version>-x86_64-pc-windows-msvc.zip` |
 | 校验和 | `SHA256SUMS` |
 
@@ -23,11 +23,11 @@ Linux arm64 使用 `cross`（Docker 中的 musl 工具链）；如果 runner 的
 
 ```bash
 cargo build --release --locked --target aarch64-apple-darwin
-VERSION=0.4.0 ./scripts/release-macos.sh aarch64-apple-darwin
+VERSION=0.3.1 ./scripts/release-macos.sh aarch64-apple-darwin
 ```
 
-脚本需要当前 keychain 里有 `Developer ID Application` 与 `Developer ID Installer` 身份，
-以及下面的公证凭据。适合在真实 Mac 上排查签名问题。
+脚本需要当前 keychain 里有 `Developer ID Application` 身份，以及下面的公证凭据。适合在
+真实 Mac 上排查签名问题。
 
 ## 必需的 GitHub Secrets
 
@@ -35,8 +35,6 @@ VERSION=0.4.0 ./scripts/release-macos.sh aarch64-apple-darwin
 |---|---|
 | `MAC_APP_CERT_P12_BASE64` | `Developer ID Application` 证书 + 私钥导出的 `.p12`，base64。也接受 pi-star 使用的 `MAC_CERT_P12_BASE64` |
 | `MAC_APP_CERT_PASSWORD` | 上面的 `.p12` 密码。也接受 `MAC_CERT_PASSWORD` |
-| `MAC_INSTALLER_CERT_P12_BASE64` | `Developer ID Installer` 证书 + 私钥的 `.p12`，base64。如果 Application 的 p12 里同时包含 Installer 身份，也可省略（workflow 会回退到 `MAC_CERT_P12_BASE64`） |
-| `MAC_INSTALLER_CERT_PASSWORD` | 上面的 `.p12` 密码；可回退到 `MAC_CERT_PASSWORD` |
 | `MAC_NOTARY_API_KEY_ID` | App Store Connect API Key 的 Key ID |
 | `MAC_NOTARY_API_ISSUER_ID` | App Store Connect API Key 的 Issuer ID |
 | `MAC_NOTARY_API_KEY_P8_BASE64` | API Key 的 `.p8` 文件内容，base64 |
@@ -46,21 +44,18 @@ VERSION=0.4.0 ./scripts/release-macos.sh aarch64-apple-darwin
 | Secret | 用途 |
 |---|---|
 | `MAC_SIGN_IDENTITY` | 有多个 Application 证书时显式指定，例如 `Developer ID Application: Name (TEAMID)` |
-| `MAC_INSTALLER_IDENTITY` | 有多个 Installer 证书时显式指定 |
 | `APPLE_ID` / `APPLE_TEAM_ID` / `APPLE_APP_SPECIFIC_PASSWORD` | 不使用 API Key 时的备用公证凭据 |
 
 ## 准备证书
 
 1. 加入 Apple Developer Program（付费）。
-2. 在 Apple Developer 后台创建：
-   - `Developer ID Application`（签名命令行二进制）；
-   - `Developer ID Installer`（签名 `.pkg`）。
+2. 在 Apple Developer 后台创建 **Developer ID Application**（签名命令行二进制）。
 3. 下载并安装到本机 Keychain。
 4. 在“钥匙串访问 → 我的证书”里选中证书及其私钥，导出为 `.p12` 并设置密码：
    ```bash
    base64 -i DeveloperIDApplication.p12 | pbcopy
    ```
-   粘到 `MAC_APP_CERT_P12_BASE64`；Installer 证书同理。
+   粘到 `MAC_APP_CERT_P12_BASE64`。
 
 ## 准备公证 API Key
 
@@ -78,28 +73,29 @@ Mac 上手工发布。
 
 ## macOS 产物
 
-`.pkg` 安装到 `/usr/local/bin/fodelta`：
+产物是 `fodelta-<version>-<target>.tar.gz`，内含已签名的 `fodelta` 与 README/CHANGELOG/LICENSE：
 
 ```bash
-sudo installer -pkg fodelta-<version>-aarch64-apple-darwin.pkg -target /
+tar -xzf fodelta-<version>-aarch64-apple-darwin.tar.gz
+sudo install -m 755 fodelta-<version>-aarch64-apple-darwin/fodelta /usr/local/bin/
 fodelta --version
-```
-
-卸载：
-
-```bash
-sudo rm /usr/local/bin/fodelta
 ```
 
 发布前脚本会：
 
 1. 用 `Developer ID Application` 给二进制签名（hardened runtime + timestamp）；
-2. 用 `Developer ID Installer` 签 `.pkg`；
-3. `notarytool submit --wait`；
-4. `stapler staple` + `stapler validate`；
-5. `spctl -a -vv -t install` 验收。
+2. 把同一份内容打成临时 zip，提交 `notarytool submit --wait`；
+3. 用同样的内容生成最终 `.tar.gz`。
 
-因为裸二进制放进 `.tar.gz`/`.zip` 无法 staple，macOS 统一发 `.pkg`。
+裸 Mach-O 不能 staple 公证票据，所以 zip/tar.gz 都不带票据；首次运行时 Gatekeeper 会联网
+校验。联网正常时直接放行；离线或 Apple 服务异常时，用户可以：
+
+```bash
+xattr -d com.apple.quarantine ./fodelta
+```
+
+如果希望“离线也零提示”，可以改用签名+公证的 `.pkg`（需要额外的 Developer ID Installer
+证书），或者推荐用户通过 Homebrew / `cargo install` 安装。
 
 ## Windows
 
@@ -114,4 +110,4 @@ pi-star 的 macOS 打包脚本会先给 `Contents` 下所有 Mach-O 内层二进
 - **不需要**单独为 fodelta 再走一次公证；
 - 需要把 fodelta 放进 `pi-runtime/bin`，并确保它和 pi-star 的架构一致；
 - pi-star 每次发布时，外层 `.app` 会重新签名和公证，fodelta 作为嵌套代码被一起覆盖；
-- 只有“独立下载 fodelta 发布包”的用户才需要这里的 `.pkg` 公证。
+- 只有“独立下载 fodelta 发布包”的用户才需要这里的 macOS 签名/公证。

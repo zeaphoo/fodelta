@@ -69,12 +69,12 @@ tar -xzf fodelta-<version>-x86_64-unknown-linux-musl.tar.gz
 install -m 755 fodelta-<version>-x86_64-unknown-linux-musl/fodelta ~/.local/bin/
 ```
 
-macOS（`.pkg` 已签名、公证并 staple，安装到 `/usr/local/bin`）：
+macOS（已签名并公证；如首次运行被 Gatekeeper 拦截，执行 `xattr -d com.apple.quarantine ./fodelta`）：
 
 ```bash
-sudo installer -pkg fodelta-<version>-aarch64-apple-darwin.pkg -target /
+tar -xzf fodelta-<version>-aarch64-apple-darwin.tar.gz
+sudo install -m 755 fodelta-<version>-aarch64-apple-darwin/fodelta /usr/local/bin/
 fodelta --version
-# 卸载：sudo rm /usr/local/bin/fodelta
 ```
 
 Windows：解压 `fodelta-<version>-x86_64-pc-windows-msvc.zip`，把 `fodelta.exe` 放到 `PATH`。
