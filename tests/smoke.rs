@@ -7,5 +7,9 @@ fn version_runs_through_test_helper() {
         .output()
         .expect("run fodelta");
     assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("fodelta 0.1.0"));
+    let expected = format!("fodelta {}", env!("CARGO_PKG_VERSION"));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains(&expected),
+        "unexpected version output"
+    );
 }
