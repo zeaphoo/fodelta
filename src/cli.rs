@@ -163,6 +163,14 @@ pub enum Command {
         #[arg(short = 'z', long = "null")]
         zero: bool,
 
+        /// Stop after this many changed files.
+        #[arg(long = "max-files", value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+        max_files: Option<u64>,
+
+        /// Stop writing after roughly this many bytes.
+        #[arg(long = "max-bytes", value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+        max_bytes: Option<u64>,
+
         /// Number of context lines.
         #[arg(short = 'U', long = "unified", value_name = "N")]
         unified: Option<u32>,
@@ -402,6 +410,8 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode> {
             name_status,
             name_only,
             zero,
+            max_files,
+            max_bytes,
             unified,
             exit_code,
             ignore_all_space,
@@ -420,6 +430,8 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode> {
             name_status,
             name_only,
             zero,
+            max_files,
+            max_bytes,
             unified,
             exit_code,
             ignore_all_space,
@@ -607,6 +619,8 @@ fn cmd_diff(
     name_status: bool,
     name_only: bool,
     zero: bool,
+    max_files: Option<u64>,
+    max_bytes: Option<u64>,
     unified: Option<u32>,
     exit_code: bool,
     ignore_all_space: bool,
@@ -688,8 +702,28 @@ fn cmd_diff(
         return Ok(ExitCode::Success);
     }
 
+    let max_files = max_files.map(|value| usize::try_from(value).unwrap_or(usize::MAX));
+    let max_bytes = max_bytes.map(|value| usize::try_from(value).unwrap_or(usize::MAX));
+    let total_changes = changes.len();
+    let mut file_truncated = false;
+    if let Some(max) = max_files
+        && changes.len() > max
+    {
+        changes.truncate(max);
+        file_truncated = true;
+    }
+
     if name_only {
-        print_name_only(&changes, zero);
+        let mut out = name_only_output(&changes, zero);
+        let byte_truncated = cap_records(&mut out, max_bytes, if zero { 0 } else { b'\n' });
+        write_raw(&out);
+        warn_truncated(
+            changes.len(),
+            total_changes,
+            max_bytes,
+            file_truncated,
+            byte_truncated,
+        );
         return Ok(if exit_code {
             ExitCode::Diff
         } else {
@@ -697,7 +731,16 @@ fn cmd_diff(
         });
     }
     if name_status {
-        print_name_status(&changes, zero);
+        let mut out = name_status_output(&changes, zero);
+        let byte_truncated = cap_records(&mut out, max_bytes, if zero { 0 } else { b'\n' });
+        write_raw(&out);
+        warn_truncated(
+            changes.len(),
+            total_changes,
+            max_bytes,
+            file_truncated,
+            byte_truncated,
+        );
         return Ok(if exit_code {
             ExitCode::Diff
         } else {
@@ -725,6 +768,7 @@ fn cmd_diff(
         }
     }
 
+    let mut out = String::new();
     if stat {
         let mut insertions = 0usize;
         let mut deletions = 0usize;
@@ -735,19 +779,19 @@ fn cmd_diff(
                 insertions += stats.added;
                 deletions += stats.removed;
                 if stats.added + stats.removed == 0 {
-                    println!(
-                        " {} => {} | 0",
+                    out.push_str(&format!(
+                        " {} => {} | 0\n",
                         path::display(old),
                         path::display(&change.path)
-                    );
+                    ));
                 } else {
-                    println!(
-                        " {} => {} | {} insertions(+), {} deletions(-)",
+                    out.push_str(&format!(
+                        " {} => {} | {} insertions(+), {} deletions(-)\n",
                         path::display(old),
                         path::display(&change.path),
                         stats.added,
                         stats.removed
-                    );
+                    ));
                 }
                 continue;
             }
@@ -755,36 +799,51 @@ fn cmd_diff(
                 Some(stats) => {
                     insertions += stats.added;
                     deletions += stats.removed;
-                    println!(
-                        " {} | {} insertions(+), {} deletions(-)",
+                    out.push_str(&format!(
+                        " {} | {} insertions(+), {} deletions(-)\n",
                         path::display(&change.path),
                         stats.added,
                         stats.removed
-                    );
+                    ));
                 }
-                None => println!(" {} | Bin", path::display(&change.path)),
+                None => out.push_str(&format!(" {} | Bin\n", path::display(&change.path))),
             }
         }
         if !rendered.is_empty() {
-            println!(
-                "{} {} changed, {} {}(+), {} {}(-)",
+            out.push_str(&format!(
+                "{} {} changed, {} {}(+), {} {}(-)\n",
                 rendered.len(),
                 plural(rendered.len(), "file", "files"),
                 insertions,
                 plural(insertions, "insertion", "insertions"),
                 deletions,
                 plural(deletions, "deletion", "deletions")
-            );
+            ));
         }
     } else {
         for (_, output) in &rendered {
-            print!("{}", crate::output::colorize_patch(&output.text));
+            out.push_str(&crate::output::colorize_patch(&output.text));
             if !output.text.ends_with('\n') {
-                println!();
+                out.push('\n');
             }
-            println!();
+            out.push('\n');
         }
     }
+
+    let mut bytes = out.into_bytes();
+    let byte_truncated = if stat {
+        cap_records(&mut bytes, max_bytes, b'\n')
+    } else {
+        cap_patch(&mut bytes, max_bytes)
+    };
+    write_raw(&bytes);
+    warn_truncated(
+        changes.len(),
+        total_changes,
+        max_bytes,
+        file_truncated,
+        byte_truncated,
+    );
 
     if exit_code && !rendered.is_empty() {
         Ok(ExitCode::Diff)
@@ -793,56 +852,126 @@ fn cmd_diff(
     }
 }
 
-fn print_name_only(changes: &[FileChange], zero: bool) {
-    if !zero {
-        for change in changes {
-            println!("{}", path::display(&change.path));
-        }
-        return;
-    }
+fn name_only_output(changes: &[FileChange], zero: bool) -> Vec<u8> {
     let mut out = Vec::new();
     for change in changes {
-        out.extend_from_slice(&change.path);
-        out.push(0);
-    }
-    write_raw(&out);
-}
-
-fn print_name_status(changes: &[FileChange], zero: bool) {
-    if !zero {
-        for change in changes {
-            if change.kind == FileChangeKind::Renamed {
-                let old = change.old_path.as_deref().unwrap_or(&change.path);
-                println!(
-                    "R{}\t{}\t{}",
-                    change.similarity.unwrap_or(100),
-                    path::display(old),
-                    path::display(&change.path)
-                );
-            } else {
-                println!("{}\t{}", change.kind.letter(), path::display(&change.path));
-            }
-        }
-        return;
-    }
-    let mut out = Vec::new();
-    for change in changes {
-        if change.kind == FileChangeKind::Renamed {
-            let old = change.old_path.as_deref().unwrap_or(&change.path);
-            out.extend_from_slice(format!("R{}", change.similarity.unwrap_or(100)).as_bytes());
-            out.push(0);
-            out.extend_from_slice(old);
-            out.push(0);
+        if zero {
             out.extend_from_slice(&change.path);
             out.push(0);
         } else {
-            out.push(change.kind.letter() as u8);
-            out.push(0);
-            out.extend_from_slice(&change.path);
-            out.push(0);
+            out.extend_from_slice(path::display(&change.path).as_bytes());
+            out.push(b'\n');
         }
     }
-    write_raw(&out);
+    out
+}
+
+fn name_status_output(changes: &[FileChange], zero: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    for change in changes {
+        if zero {
+            if change.kind == FileChangeKind::Renamed {
+                let old = change.old_path.as_deref().unwrap_or(&change.path);
+                out.extend_from_slice(format!("R{}", change.similarity.unwrap_or(100)).as_bytes());
+                out.push(0);
+                out.extend_from_slice(old);
+                out.push(0);
+                out.extend_from_slice(&change.path);
+                out.push(0);
+            } else {
+                out.push(change.kind.letter() as u8);
+                out.push(0);
+                out.extend_from_slice(&change.path);
+                out.push(0);
+            }
+        } else if change.kind == FileChangeKind::Renamed {
+            let old = change.old_path.as_deref().unwrap_or(&change.path);
+            let line = format!(
+                "R{}\t{}\t{}\n",
+                change.similarity.unwrap_or(100),
+                path::display(old),
+                path::display(&change.path)
+            );
+            out.extend_from_slice(line.as_bytes());
+        } else {
+            let line = format!(
+                "{}\t{}\n",
+                change.kind.letter(),
+                path::display(&change.path)
+            );
+            out.extend_from_slice(line.as_bytes());
+        }
+    }
+    out
+}
+
+/// Cut a record-oriented output after the last complete record within `max`.
+/// Returns whether anything was removed.
+fn cap_records(bytes: &mut Vec<u8>, max: Option<usize>, delimiter: u8) -> bool {
+    let Some(max) = max else {
+        return false;
+    };
+    if bytes.len() <= max {
+        return false;
+    }
+    let cut = bytes[..max]
+        .iter()
+        .rposition(|byte| *byte == delimiter)
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    bytes.truncate(cut);
+    true
+}
+
+/// Cut a patch at the last line boundary within `max`, falling back to a UTF-8
+/// boundary so a single very long line still yields a useful prefix.
+fn cap_patch(bytes: &mut Vec<u8>, max: Option<usize>) -> bool {
+    let Some(max) = max else {
+        return false;
+    };
+    if bytes.len() <= max {
+        return false;
+    }
+    let cut = bytes[..max]
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map(|index| index + 1)
+        .unwrap_or_else(|| {
+            let mut limit = max;
+            while limit > 0 && (bytes[limit] & 0b1100_0000) == 0b1000_0000 {
+                limit -= 1;
+            }
+            limit
+        });
+    bytes.truncate(cut);
+    true
+}
+
+fn warn_truncated(
+    shown: usize,
+    total: usize,
+    max_bytes: Option<usize>,
+    file_truncated: bool,
+    byte_truncated: bool,
+) {
+    match (file_truncated, byte_truncated) {
+        (true, true) => eprintln!(
+            "fodelta: output truncated at {} bytes: showing {} of {} changes",
+            max_bytes.unwrap_or(0),
+            shown,
+            total
+        ),
+        (true, false) => {
+            eprintln!("fodelta: output truncated: showing {shown} of {total} changes");
+        }
+        (false, true) => {
+            eprintln!(
+                "fodelta: output truncated at {} bytes",
+                max_bytes.unwrap_or(0)
+            );
+        }
+        (false, false) => {}
+    }
 }
 
 /// Write bytes without formatting. With the default SIGPIPE behaviour restored

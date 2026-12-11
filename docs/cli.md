@@ -92,6 +92,8 @@ fodelta diff --stat
 fodelta diff --name-status
 fodelta diff --name-only
 fodelta diff --name-status -z    # NUL 分隔、路径按原始字节输出
+fodelta diff --max-files 50      # 最多输出 50 个变更文件
+fodelta diff --max-bytes 2097152 # 标准输出最多约 2 MiB
 fodelta diff -U0 -- src/
 fodelta diff --exit-code
 ```
@@ -105,6 +107,15 @@ fodelta diff --exit-code
 - `-z`/`--null` 只与 `--name-only` 或 `--name-status` 搭配：记录之间用 NUL 分隔，路径按
   原始字节写出，不做引用或转义，因此换行、制表符、非 UTF-8 文件名也能被脚本无损解析。
   `--name-status -z` 的记录顺序为 `状态\0路径\0`，重命名是 `R<相似度>\0旧路径\0新路径\0`。
+- `--max-files <N>`：只保留前 N 个变更文件，对补丁、`--stat`、`--name-status`、`--name-only`
+  一致生效；截断发生在重命名检测与路径过滤之后、行级 diff 之前。
+- `--max-bytes <N>`：标准输出最多约 N 字节。补丁在不超过 N 的最后一个换行处截断；如果只有
+  一条超长行，则退到 UTF-8 字符边界。名称与 `--stat` 输出只保留完整记录，不输出半条路径或
+  半行统计。
+- 任一上限触发时向 stderr 输出一行 `fodelta: output truncated...`，`-q` 不会抑制它；退出码
+  保持不变，`--exit-code` 在有差异时仍返回 1。未触发上限时不写任何额外内容。
+- N 必须大于 0；`--max-files 0` 与 `--max-bytes 0` 都会以用法错误退出。`--max-files` 是限制
+  大仓库内存与耗时的首选，`--max-bytes` 只限制写出的字节数。
 - `--exit-code`：有差异返回 1，无差异返回 0；其他错误返回 2。
 - 路径过滤使用 `-- <path>`，按路径组件前缀匹配，不支持 glob。
 

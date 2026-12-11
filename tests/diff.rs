@@ -456,3 +456,103 @@ fn invalid_utf8_text_is_diffed_instead_of_hidden_as_binary() {
     assert!(text.contains("-caf"), "{text}");
     assert!(text.contains("+caf"), "{text}");
 }
+
+fn changed_three(repo: &TestRepo) {
+    seed(repo);
+    repo.write("a.txt", b"one\nTHREE\n");
+    std::fs::remove_file(repo.path_of("b.txt")).unwrap();
+    repo.write("c.txt", b"c\n");
+}
+
+#[test]
+fn max_files_limits_each_output_mode() {
+    let repo = TestRepo::new();
+    changed_three(&repo);
+
+    let output = run(&repo, &["diff", "--max-files", "1"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output).matches("diff --git").count(), 1);
+    assert!(
+        stderr(&output).contains("showing 1 of 3 changes"),
+        "{}",
+        stderr(&output)
+    );
+
+    let output = run(&repo, &["diff", "--name-status", "--max-files", "1"]);
+    assert_eq!(stdout(&output).lines().count(), 1);
+    assert!(
+        stderr(&output).contains("showing 1 of 3 changes"),
+        "{}",
+        stderr(&output)
+    );
+
+    let output = run(&repo, &["diff", "--name-only", "-z", "--max-files", "1"]);
+    let records = output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|record| !record.is_empty())
+        .count();
+    assert_eq!(records, 1);
+    assert!(stderr(&output).contains("showing 1 of 3 changes"));
+}
+
+#[test]
+fn max_bytes_truncates_a_patch_at_a_line_boundary() {
+    let repo = TestRepo::new();
+    init(&repo);
+    repo.write("big.txt", "line\n".repeat(200));
+    assert!(run(&repo, &["commit", "-m", "big"]).status.success());
+    repo.write("big.txt", "LINE\n".repeat(200));
+
+    let output = run(&repo, &["diff", "--max-bytes", "300"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(output.stdout.len() <= 300, "{} bytes", output.stdout.len());
+    assert_eq!(output.stdout.last(), Some(&b'\n'));
+    assert!(
+        stderr(&output).contains("output truncated at 300 bytes"),
+        "{}",
+        stderr(&output)
+    );
+
+    let output = run(&repo, &["diff", "--max-bytes", "300", "--exit-code"]);
+    assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
+fn max_bytes_truncates_a_stat_at_a_line_boundary() {
+    let repo = TestRepo::new();
+    changed_three(&repo);
+
+    let output = run(&repo, &["diff", "--stat", "--max-bytes", "120"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(!output.stdout.is_empty(), "at least one complete record");
+    assert!(output.stdout.len() <= 120, "{} bytes", output.stdout.len());
+    assert_eq!(output.stdout.last(), Some(&b'\n'));
+    assert!(
+        stderr(&output).contains("output truncated at 120 bytes"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn limits_are_quiet_when_nothing_is_cut() {
+    let repo = TestRepo::new();
+    changed_three(&repo);
+    let output = run(
+        &repo,
+        &["diff", "--max-files", "10", "--max-bytes", "100000"],
+    );
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(stderr(&output).is_empty(), "{}", stderr(&output));
+}
+
+#[test]
+fn limits_reject_zero() {
+    let repo = TestRepo::new();
+    seed(&repo);
+    for args in [["diff", "--max-files", "0"], ["diff", "--max-bytes", "0"]] {
+        let output = run(&repo, &args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+    }
+}

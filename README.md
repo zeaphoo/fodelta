@@ -12,7 +12,8 @@ an agent loop, simple enough that a human never has to think about staging.
 
 - **Checkpoint fast** — commit the whole directory, or only the paths you just touched.
 - **See what changed** — worktree↔HEAD, worktree↔rev, rev↔rev; Git-style diff headers, rename
-  detection, histogram, whitespace filters, and NUL-separated raw paths (`-z`) for scripts.
+  detection, histogram, whitespace filters, NUL-separated raw paths (`-z`), and bounded output
+  (`--max-files` / `--max-bytes`) for scripts.
 - **Nothing gets lost** — automatic safety snapshots before overwriting, append-only rollback,
   `fsck` and `gc`.
 - **Git-inspired, minus the ceremony** — reuses `.gitignore`, drops the index, branches and merges.
@@ -50,7 +51,8 @@ an agent loop, simple enough that a human never has to think about staging.
 - **可恢复**：覆盖未提交内容前自动创建 safety 快照，`fodelta safety` 可列出并恢复。
 - **可靠存储**：BLAKE3 内容寻址、zstd 压缩、tree 去重、原子引用更新、进程锁、`fsck`/`gc`。
 - **三种 diff**：工作区 ↔ HEAD、工作区 ↔ 版本、版本 ↔ 版本；Git 风格文件头、重命名检测、
-  histogram、空白忽略、no-newline 标记，以及供脚本消费的 NUL 分隔原始路径（`-z`）。
+  histogram、空白忽略、no-newline 标记、供脚本消费的 NUL 分隔原始路径（`-z`），以及
+  `--max-files` / `--max-bytes` 输出上限。
 
 ## 安装
 
