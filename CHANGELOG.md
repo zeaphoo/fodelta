@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.0] - 2026-12-11
+
+### Added
+
+- `fodelta diff --max-files <N>` keeps only the first N changed files for patches, `--stat` and
+  name output, so a caller can bound a large repository before rendering.
+- `fodelta diff --max-bytes <N>` bounds standard output: patches stop at the last complete line
+  (or a UTF-8 boundary for a single very long line), while name and stat records are kept whole.
+- A truncated run prints one `fodelta: output truncated...` line on stderr. Exit codes are
+  unchanged, and nothing extra is printed when no limit is hit.
+
 ## [0.2.0] - 2026-12-11
 
 ### Added
