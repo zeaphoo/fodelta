@@ -272,6 +272,9 @@ jobs:
     if: needs.verify.outputs.publish == 'true'
     runs-on: ubuntu-22.04
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.sha }}
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -284,6 +287,12 @@ jobs:
           find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 \
             | sort -z | xargs -0 sha256sum > SHA256SUMS
           cat SHA256SUMS
+      - name: Extract release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/release-notes.sh "${{ needs.verify.outputs.version }}" > release-notes.md
+          test -s release-notes.md
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.verify.outputs.tag }}
@@ -291,5 +300,5 @@ jobs:
           files: dist/*
           overwrite_files: true
           fail_on_unmatched_files: true
-          generate_release_notes: true
+          body_path: release-notes.md
           prerelease: ${{ contains(needs.verify.outputs.version, '-') }}

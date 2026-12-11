@@ -16,6 +16,7 @@
 
 workflow 在构建前检查 `Cargo.toml` 的版本与标签一致；不一致直接失败。它还会先跑一次
 `cargo test --locked --all-targets`，所以标签即使打早了也不会发布未通过测试的代码。
+Release 说明直接取自 `CHANGELOG.md` 中对应版本的段落；该段落为空时发布失败。
 Linux arm64 使用 `cross`（Docker 中的 musl 工具链）；如果 runner 的 `cross` 镜像落后于
 `rust-version`，可以改用 GitHub 的 `ubuntu-24.04-arm` 原生 runner。
 

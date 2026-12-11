@@ -16,6 +16,7 @@ Every user-visible change must be recorded in the `Unreleased` section of `CHANG
 - **Release.** When cutting a version, move `Unreleased` to `## [x.y.z] - YYYY-MM-DD`, keep the
   English-then-Chinese order, update `Cargo.toml` and `Cargo.lock`, commit as
   `chore(release): x.y.z`, tag `vx.y.z`, and push both the commit and the tag.
-- **Verify the release.** The tag triggers `.github/workflows/release.yml`. Check that the
-  workflow succeeds and the GitHub Release contains every artifact and `SHA256SUMS`; never leave
-  a tag whose release failed.
+- **Verify the release.** The tag triggers `.github/workflows/release.yml`. The release body is
+  the version's `CHANGELOG.md` section, so it must exist and be non-empty. Check that the workflow
+  succeeds and the GitHub Release contains every artifact, `SHA256SUMS`, and readable notes; never
+  leave a tag whose release failed or whose notes are empty.
