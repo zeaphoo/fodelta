@@ -32,14 +32,15 @@ pub struct SafetyEntry {
 pub fn create(repo: &Repository, reason: &str, extras: &[Vec<u8>]) -> Result<Option<ObjectId>> {
     let head = head_tree(repo)?;
     let tracked: std::collections::BTreeSet<Vec<u8>> = head.keys().cloned().collect();
-    let entries = scan::scan(&repo.root, &tracked)?;
+    let mut entries = scan::scan(&repo.root, &tracked)?;
+    scan::reinterpret_symlink_fallback(&mut entries, &head, repo.config.core.symlinks);
     let store = repo.store();
     let mut current = TreeMap::new();
     for entry in &entries {
         current.insert(
             entry.path.clone(),
             TreeEntryInfo {
-                mode: entry.stat.mode,
+                mode: entry.tree_mode(),
                 oid: write_object(&store, &repo.root, entry)?,
             },
         );
@@ -53,7 +54,7 @@ pub fn create(repo: &Repository, reason: &str, extras: &[Vec<u8>]) -> Result<Opt
         current.insert(
             extra.clone(),
             TreeEntryInfo {
-                mode: entry.stat.mode,
+                mode: entry.tree_mode(),
                 oid: write_object(&store, &repo.root, &entry)?,
             },
         );
@@ -74,6 +75,9 @@ pub fn create(repo: &Repository, reason: &str, extras: &[Vec<u8>]) -> Result<Opt
 }
 
 fn write_object(store: &ObjectStore, root: &Path, entry: &WorktreeEntry) -> Result<ObjectId> {
+    if entry.symlink_fallback {
+        return store.write_file(&entry.absolute(root));
+    }
     match entry.kind {
         EntryKind::Symlink => {
             let target = scan::symlink_target_bytes(&entry.absolute(root))?;

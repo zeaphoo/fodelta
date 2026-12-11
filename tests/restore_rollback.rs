@@ -333,3 +333,96 @@ fn rollback_then_commit_keeps_linear_history() {
     assert!(diff.contains("+new"), "{diff}");
     assert!(!diff.contains("b/b.txt"), "{diff}");
 }
+
+#[cfg(unix)]
+fn symlink(path: &std::path::Path, target: &str) {
+    std::os::unix::fs::symlink(target, path).expect("create symlink");
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks_false_treats_a_plain_file_as_the_tracked_link() {
+    let repo = TestRepo::new();
+    init(&repo);
+    repo.write("target.txt", b"data\n");
+    symlink(&repo.path_of("link"), "target.txt");
+    assert!(run(&repo, &["commit", "-m", "link"]).status.success());
+    assert!(
+        run(&repo, &["config", "core.symlinks", "false"])
+            .status
+            .success()
+    );
+
+    // A checkout that cannot create links writes the target as a plain file.
+    std::fs::remove_file(repo.path_of("link")).unwrap();
+    std::fs::write(repo.path_of("link"), b"target.txt").unwrap();
+    let status = run(&repo, &["status"]);
+    assert!(
+        stdout(&status).contains("working tree clean"),
+        "{}",
+        stdout(&status)
+    );
+
+    // Changing the target is a content modification, not a type change.
+    std::fs::write(repo.path_of("link"), b"other.txt").unwrap();
+    let output = run(&repo, &["diff", "--name-status"]);
+    assert_eq!(stdout(&output).trim(), "M\tlink");
+    let patch = stdout(&run(&repo, &["diff"]));
+    assert!(patch.contains("120000"), "{patch}");
+    assert!(patch.contains("-target.txt"), "{patch}");
+    assert!(patch.contains("+other.txt"), "{patch}");
+
+    // Committing the plain file keeps the tree entry a symlink.
+    assert!(run(&repo, &["commit", "-m", "retarget"]).status.success());
+    let show = stdout(&run(&repo, &["show", "HEAD"]));
+    assert!(show.contains("120000"), "{show}");
+    let status = run(&repo, &["status"]);
+    assert!(
+        stdout(&status).contains("working tree clean"),
+        "{}",
+        stdout(&status)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks_false_restore_writes_a_plain_file() {
+    let repo = TestRepo::new();
+    init(&repo);
+    repo.write("target.txt", b"data\n");
+    symlink(&repo.path_of("link"), "target.txt");
+    assert!(run(&repo, &["commit", "-m", "link"]).status.success());
+    assert!(
+        run(&repo, &["config", "core.symlinks", "false"])
+            .status
+            .success()
+    );
+
+    std::fs::remove_file(repo.path_of("link")).unwrap();
+    let output = run(&repo, &["restore", "--", "link"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let metadata = std::fs::symlink_metadata(repo.path_of("link")).unwrap();
+    assert!(!metadata.file_type().is_symlink());
+    assert_eq!(repo.read("link"), b"target.txt");
+    let status = run(&repo, &["status"]);
+    assert!(
+        stdout(&status).contains("working tree clean"),
+        "{}",
+        stdout(&status)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks_true_reports_a_plain_file_as_a_type_change() {
+    let repo = TestRepo::new();
+    init(&repo);
+    repo.write("target.txt", b"data\n");
+    symlink(&repo.path_of("link"), "target.txt");
+    assert!(run(&repo, &["commit", "-m", "link"]).status.success());
+
+    std::fs::remove_file(repo.path_of("link")).unwrap();
+    std::fs::write(repo.path_of("link"), b"target.txt").unwrap();
+    let output = run(&repo, &["diff", "--name-status"]);
+    assert_eq!(stdout(&output).trim(), "T\tlink");
+}

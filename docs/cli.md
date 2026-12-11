@@ -218,7 +218,25 @@ fodelta config user.name "Ada"     # 修改并保存
 ```
 
 常用键：`user.name`、`user.email`、`core.compression`、`core.max_file_size_mb`、
-`core.fsync`、`diff.context`、`diff.algorithm`。
+`core.fsync`、`core.symlinks`、`diff.context`、`diff.algorithm`。
+
+### 符号链接与 core.symlinks
+
+`core.symlinks` 与 Git 的同名配置一致，决定符号链接如何落盘和比较：
+
+- `true`（默认）：`restore` 创建真实符号链接。Windows 需要 Developer Mode 或
+  `SeCreateSymbolicLinkPrivilege`；创建失败时命令会报错并提示改为 `false`。工作区中同路径的
+  普通文件会被视为类型变化（`T`）。
+- `false`：`restore` 写入一个内容为链接目标文本的普通文件（无尾随换行）。`status`、`diff`
+  与 `commit` 会把该普通文件当作 `120000` 链接本身：内容相同即未修改，内容不同是内容修改
+  （`M`）而不是 `T`，再次提交仍保持 `120000`。新增路径仍按工作区的实际类型记录。
+
+`init` 会在 `.fodelta/` 中探测一次能否创建符号链接，并把结果写入配置；已有仓库缺少该键时
+按 `true` 处理。旧仓库在不支持链接的文件系统上可手动执行：
+
+```bash
+fodelta config core.symlinks false
+```
 
 ## 退出码
 

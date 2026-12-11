@@ -68,7 +68,15 @@ impl DiffSide<'_> {
             SideKind::Worktree => {
                 let absolute = path::join(&self.repo.root, path);
                 if info.mode == MODE_SYMLINK {
-                    scan::symlink_target_bytes(&absolute)
+                    // `core.symlinks=false` stores the target as a plain file.
+                    // Read it as the link text, the way Git's `strbuf_readlink`
+                    // falls back to a regular file that holds the target.
+                    let metadata = std::fs::symlink_metadata(&absolute)?;
+                    if metadata.file_type().is_symlink() {
+                        scan::symlink_target_bytes(&absolute)
+                    } else {
+                        Ok(std::fs::read(absolute)?)
+                    }
                 } else {
                     Ok(std::fs::read(absolute)?)
                 }
@@ -108,7 +116,8 @@ pub fn worktree_side(repo: &Repository) -> Result<DiffSide<'_>> {
 pub fn worktree_map(repo: &Repository) -> Result<TreeMap> {
     let head = head_tree(repo)?;
     let tracked: BTreeSet<Vec<u8>> = head.keys().cloned().collect();
-    let entries = scan::scan(&repo.root, &tracked)?;
+    let mut entries = scan::scan(&repo.root, &tracked)?;
+    scan::reinterpret_symlink_fallback(&mut entries, &head, repo.config.core.symlinks);
     let cache = StatCache::load(&repo.fodelta.join("stat-cache"));
     let store = repo.store();
     let mut map = TreeMap::new();
@@ -117,13 +126,8 @@ pub fn worktree_map(repo: &Repository) -> Result<TreeMap> {
             Some(oid) => oid,
             None => scan::entry_oid(&store, &repo.root, &entry)?,
         };
-        map.insert(
-            entry.path,
-            TreeEntryInfo {
-                mode: entry.stat.mode,
-                oid,
-            },
-        );
+        let mode = entry.tree_mode();
+        map.insert(entry.path, TreeEntryInfo { mode, oid });
     }
     Ok(map)
 }

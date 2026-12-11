@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `core.symlinks` follows Git: `true` restores real links, `false` restores a plain file that holds
+  the link target. Status, diff and commit treat that file as the `120000` link itself, so a
+  checkpoint cycle never degrades a link into a regular file. `init` probes for support and records
+  the result; existing repositories default to `true`.
+
 ## [0.3.0] - 2026-12-11
 
 ### Added

@@ -39,7 +39,8 @@ pub fn compute_status(repo: &Repository, include_ignored: bool) -> Result<Status
     let head = head_tree(repo)?;
     let unborn = repo.head_oid()?.is_none();
     let tracked: BTreeSet<Vec<u8>> = head.keys().cloned().collect();
-    let entries = scan::scan(&repo.root, &tracked)?;
+    let mut entries = scan::scan(&repo.root, &tracked)?;
+    scan::reinterpret_symlink_fallback(&mut entries, &head, repo.config.core.symlinks);
     let cache = StatCache::load(&repo.fodelta.join("stat-cache"));
     let store = repo.store();
 
@@ -57,7 +58,7 @@ pub fn compute_status(repo: &Repository, include_ignored: bool) -> Result<Status
         };
         match head.get(&entry.path) {
             None => report.added.push(entry.path.clone()),
-            Some(info) if info.mode != entry.stat.mode || info.oid != oid => {
+            Some(info) if info.mode != entry.tree_mode() || info.oid != oid => {
                 report.modified.push(entry.path.clone());
             }
             Some(_) => {}

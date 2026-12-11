@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::diff::worktree_map;
 use crate::history::revparse::read_commit;
 use crate::history::tree_map::{TreeMap, flatten_tree, head_tree};
-use crate::odb::{MODE_SYMLINK, ObjectId};
+use crate::odb::{MODE_FILE, MODE_SYMLINK, ObjectId};
 use crate::repo::Repository;
 use crate::util::atomic::{TempPath, write_atomic_with};
 use crate::util::path;
@@ -186,7 +186,11 @@ fn write_entry(repo: &Repository, relative: &[u8], mode: u32, bytes: &[u8]) -> R
     }
     remove_existing(&target)?;
     if mode == MODE_SYMLINK {
-        write_symlink(&target, bytes)?;
+        if repo.config.core.symlinks {
+            write_symlink(&target, bytes)?;
+        } else {
+            write_symlink_fallback(repo, &target, bytes)?;
+        }
     } else {
         let fsync = repo.config.core.fsync.fsync_refs();
         write_atomic_with(&target, fsync, |file: &mut File| file.write_all(bytes))?;
@@ -257,6 +261,13 @@ fn remove_existing(target: &Path) -> Result<()> {
     Ok(())
 }
 
+fn write_symlink_fallback(repo: &Repository, target: &Path, contents: &[u8]) -> Result<()> {
+    let fsync = repo.config.core.fsync.fsync_refs();
+    write_atomic_with(target, fsync, |file: &mut File| file.write_all(contents))?;
+    set_mode(target, MODE_FILE)?;
+    Ok(())
+}
+
 #[cfg(unix)]
 fn write_symlink(target: &Path, contents: &[u8]) -> Result<()> {
     use std::ffi::OsStr;
@@ -271,7 +282,44 @@ fn write_symlink(target: &Path, contents: &[u8]) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(unix))]
+/// Windows requires Developer Mode or `SeCreateSymbolicLinkPrivilege`. Choose
+/// the file or directory variant from the target when it already exists;
+/// dangling links fall back to the file variant, as Git does.
+#[cfg(windows)]
+fn write_symlink(target: &Path, contents: &[u8]) -> Result<()> {
+    use std::os::windows::fs::{symlink_dir, symlink_file};
+
+    let parent = target.parent().ok_or_else(|| FodeltaError::PathEscapes {
+        path: target.to_path_buf(),
+    })?;
+    let link = String::from_utf8_lossy(contents).into_owned();
+    let resolved = if Path::new(&link).is_absolute() {
+        Path::new(&link).to_path_buf()
+    } else {
+        parent.join(&link)
+    };
+    let is_dir = fs::metadata(&resolved)
+        .map(|metadata| metadata.is_dir())
+        .unwrap_or(false);
+    let result = if is_dir {
+        symlink_dir(link.as_str(), target)
+    } else {
+        symlink_file(link.as_str(), target)
+    };
+    result.map_err(|error| {
+        FodeltaError::Io(io::Error::new(
+            error.kind(),
+            format!(
+                "cannot create symlink {}: {error}; enable Windows Developer Mode or run \
+                 'fodelta config core.symlinks false'",
+                target.display()
+            ),
+        ))
+    })?;
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
 fn write_symlink(_target: &Path, _contents: &[u8]) -> Result<()> {
     Err(FodeltaError::Io(io::Error::new(
         io::ErrorKind::Unsupported,

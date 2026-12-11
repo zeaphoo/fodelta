@@ -8,7 +8,8 @@ use std::time::UNIX_EPOCH;
 
 use ignore::WalkBuilder;
 
-use crate::odb::{ObjectId, ObjectStore};
+use crate::history::tree_map::TreeMap;
+use crate::odb::{MODE_SYMLINK, ObjectId, ObjectStore};
 use crate::repo::discover::DOT_DIR;
 use crate::util::path;
 use crate::worktree::stat_cache::FileStat;
@@ -24,6 +25,11 @@ pub enum EntryKind {
 pub struct WorktreeEntry {
     pub path: Vec<u8>,
     pub kind: EntryKind,
+    /// HEAD tracks this path as a symlink, `core.symlinks` is false, and the
+    /// worktree holds a plain file whose bytes are the link target. The entry
+    /// keeps the real file metadata for the stat cache but contributes mode
+    /// `120000` to a tree.
+    pub symlink_fallback: bool,
     pub stat: FileStat,
 }
 
@@ -33,7 +39,41 @@ impl WorktreeEntry {
     }
 
     pub fn is_symlink(&self) -> bool {
-        self.kind == EntryKind::Symlink
+        self.kind == EntryKind::Symlink || self.symlink_fallback
+    }
+
+    /// The mode this entry contributes to a tree.
+    pub fn tree_mode(&self) -> u32 {
+        if self.is_symlink() {
+            MODE_SYMLINK
+        } else {
+            self.stat.mode
+        }
+    }
+}
+
+/// Reinterpret plain files as symlinks when Git compatibility requires it.
+///
+/// With `core.symlinks = false`, Git checks a link out as a regular file that
+/// contains the target text, while the tree keeps mode `120000`. The same file
+/// must therefore compare equal to the tracked link and must be committed back
+/// as a link, not as a regular file.
+///
+/// Only paths that HEAD already tracks as a symlink are reinterpreted. A plain
+/// file with no tracked link behind it stays a regular file, which matches
+/// `git add` on a checkout that cannot create links.
+pub fn reinterpret_symlink_fallback(entries: &mut [WorktreeEntry], head: &TreeMap, symlinks: bool) {
+    if symlinks {
+        return;
+    }
+    for entry in entries {
+        if entry.kind == EntryKind::File
+            && head
+                .get(&entry.path)
+                .is_some_and(|info| info.mode == MODE_SYMLINK)
+        {
+            entry.symlink_fallback = true;
+        }
     }
 }
 
@@ -161,6 +201,7 @@ pub fn entry_from_path(absolute: &Path, relative: Vec<u8>) -> Result<WorktreeEnt
     Ok(WorktreeEntry {
         path: relative,
         kind,
+        symlink_fallback: false,
         stat: FileStat {
             size,
             mtime_sec,
@@ -173,6 +214,9 @@ pub fn entry_from_path(absolute: &Path, relative: Vec<u8>) -> Result<WorktreeEnt
 
 /// Hash the content of a scanned entry without writing an object.
 pub fn entry_oid(store: &ObjectStore, root: &Path, entry: &WorktreeEntry) -> Result<ObjectId> {
+    if entry.symlink_fallback {
+        return store.hash_file(&entry.absolute(root));
+    }
     match entry.kind {
         EntryKind::Symlink => {
             let target = symlink_target_bytes(&entry.absolute(root))?;
@@ -243,6 +287,35 @@ mod tests {
         assert!(paths.contains(&"src/keep.log".to_string()));
         assert!(!paths.contains(&"other.log".to_string()));
         assert!(!paths.contains(&"src/drop.log".to_string()));
+    }
+
+    #[test]
+    fn fallback_plain_file_keeps_symlink_mode_and_reads_file_bytes() {
+        use crate::history::tree_map::TreeEntryInfo;
+        use crate::odb::{ObjectId, blob_hash};
+
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "link", b"target.txt");
+        let mut entries = scan(dir.path(), &BTreeSet::new()).unwrap();
+        let mut head = TreeMap::new();
+        head.insert(
+            b"link".to_vec(),
+            TreeEntryInfo {
+                mode: MODE_SYMLINK,
+                oid: ObjectId::ZERO,
+            },
+        );
+        reinterpret_symlink_fallback(&mut entries, &head, false);
+        let entry = entries.iter().find(|entry| entry.path == b"link").unwrap();
+        assert!(entry.is_symlink());
+        assert!(entry.symlink_fallback);
+        assert_eq!(entry.tree_mode(), MODE_SYMLINK);
+
+        let store = ObjectStore::new(dir.path().join("objects"), 3, 1024, false);
+        assert_eq!(
+            entry_oid(&store, dir.path(), entry).unwrap(),
+            blob_hash(b"target.txt")
+        );
     }
 
     #[test]

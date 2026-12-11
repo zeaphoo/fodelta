@@ -221,3 +221,12 @@ fn gitignore_and_no_git_exclude_conflict() {
         stderr(&output)
     );
 }
+
+#[test]
+fn config_symlinks_round_trips() {
+    let repo = TestRepo::new();
+    assert!(run(&repo, &["init"]).status.success());
+    let set = run(&repo, &["config", "core.symlinks", "false"]);
+    assert!(set.status.success(), "stderr: {}", stderr(&set));
+    assert_eq!(stdout(&run(&repo, &["config", "core.symlinks"])), "false\n");
+}

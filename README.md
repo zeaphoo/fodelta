@@ -18,6 +18,8 @@ an agent loop, simple enough that a human never has to think about staging.
   `fsck` and `gc`.
 - **Git-inspired, minus the ceremony** — reuses `.gitignore`, drops the index, branches and merges.
   `init` also adds `.fodelta/` to the work tree's local Git exclude, so a Git checkout stays clean.
+- **Symlinks the way Git does them** — `core.symlinks` chooses real links or plain target files; the
+  status, diff and commit paths keep the tree entry at `120000` either way.
 - **One Rust binary** — BLAKE3 content addressing, zstd compression, atomic refs.
 
 ## 简介
@@ -32,7 +34,8 @@ an agent loop, simple enough that a human never has to think about staging.
 - **看清变更**：工作区↔HEAD、工作区↔版本、版本↔版本；Git 风格 diff 头、重命名检测、
   histogram、空白过滤。
 - **不会丢东西**：覆盖前自动安全快照，回退只追加，提供 `fsck` 与 `gc`。
-- **参考 Git，去掉仪式感**：复用 `.gitignore`，不要 index、分支与合并。
+- **参考 Git，去掉仪式感**：复用 `.gitignore`，不要 index、分支与合并；`core.symlinks`
+  与 Git 对齐，`init` 会把 `.fodelta/` 写进本地 exclude。
 - **单个 Rust 二进制**：BLAKE3 内容寻址、zstd 压缩、原子引用。
 
 ---

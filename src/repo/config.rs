@@ -30,9 +30,13 @@ impl Default for Config {
 }
 
 impl Config {
-    pub fn for_new_repo(name: String, email: String) -> Self {
+    pub fn for_new_repo(name: String, email: String, symlinks: bool) -> Self {
         Self {
             user: UserConfig { name, email },
+            core: CoreConfig {
+                symlinks,
+                ..CoreConfig::default()
+            },
             ..Self::default()
         }
     }
@@ -124,6 +128,7 @@ impl Config {
         "core.compression",
         "core.max_file_size_mb",
         "core.allow_large_files",
+        "core.symlinks",
         "core.prune_age_days",
         "core.safety_retention_days",
         "core.fsync",
@@ -141,6 +146,7 @@ impl Config {
             "core.compression" => self.core.compression.to_string(),
             "core.max_file_size_mb" => self.core.max_file_size_mb.to_string(),
             "core.allow_large_files" => self.core.allow_large_files.to_string(),
+            "core.symlinks" => self.core.symlinks.to_string(),
             "core.prune_age_days" => self.core.prune_age_days.to_string(),
             "core.safety_retention_days" => self.core.safety_retention_days.to_string(),
             "core.fsync" => self.core.fsync.as_str().to_string(),
@@ -170,6 +176,9 @@ impl Config {
             }
             "core.allow_large_files" => {
                 self.core.allow_large_files = parse_bool(key, value)?;
+            }
+            "core.symlinks" => {
+                self.core.symlinks = parse_bool(key, value)?;
             }
             "core.prune_age_days" => {
                 self.core.prune_age_days = parse_number(key, value)?;
@@ -235,9 +244,19 @@ pub struct CoreConfig {
     pub compression: i32,
     pub max_file_size_mb: u64,
     pub allow_large_files: bool,
+    /// Check symbolic links out as real links; `false` writes the link target
+    /// as a small plain file, exactly as Git's `core.symlinks=false` does.
+    #[serde(default = "default_symlinks")]
+    pub symlinks: bool,
     pub prune_age_days: u64,
     pub safety_retention_days: u64,
     pub fsync: FsyncPolicy,
+}
+
+/// Git treats a repository without `core.symlinks` as supporting links, except
+/// when `init` probed otherwise and recorded the result.
+fn default_symlinks() -> bool {
+    true
 }
 
 impl Default for CoreConfig {
@@ -246,6 +265,7 @@ impl Default for CoreConfig {
             compression: 3,
             max_file_size_mb: 512,
             allow_large_files: false,
+            symlinks: true,
             prune_age_days: 14,
             safety_retention_days: 30,
             fsync: FsyncPolicy::Refs,
@@ -321,6 +341,41 @@ mod tests {
         assert_eq!(parsed, config);
         assert_eq!(parsed.core.compression, 3);
         assert_eq!(parsed.core.fsync, FsyncPolicy::Refs);
+    }
+
+    #[test]
+    fn a_config_without_symlinks_defaults_to_links() {
+        let text = r#"format_version = 1
+
+[user]
+name = "A"
+email = "a@b"
+
+[core]
+compression = 3
+max_file_size_mb = 512
+allow_large_files = false
+prune_age_days = 14
+safety_retention_days = 30
+fsync = "refs"
+
+[diff]
+context = 3
+algorithm = "myers"
+max_inline_bytes = 1024
+color = "auto"
+"#;
+        let config: Config = toml::from_str(text).unwrap();
+        assert!(config.core.symlinks);
+        assert_eq!(config.get("core.symlinks").unwrap(), "true");
+    }
+
+    #[test]
+    fn symlinks_can_be_switched_off() {
+        let mut config = Config::default();
+        config.set("core.symlinks", "false").unwrap();
+        assert!(!config.core.symlinks);
+        assert_eq!(config.get("core.symlinks").unwrap(), "false");
     }
 
     #[test]

@@ -24,6 +24,11 @@
 - **WHEN** 用户执行 `fodelta restore HEAD~1 --delete`
 - **THEN** 工作区中未被忽略的文件集合与 `HEAD~1` 的树完全一致（被忽略文件保留），`HEAD` 指向不变
 
+#### Scenario: 恢复符号链接到不支持链接的检出
+
+- **WHEN** `core.symlinks=false`，用户恢复一个树中模式为 `120000` 的路径
+- **THEN** 工作区写入内容为链接目标文本的普通文件，随后 `fodelta status` 仍为干净
+
 #### Scenario: 恢复路径不存在
 
 - **WHEN** 用户对 `<rev>` 中不存在的路径执行 `fodelta restore <rev> -- no.txt`

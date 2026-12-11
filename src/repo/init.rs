@@ -33,9 +33,39 @@ pub fn init(target: &Path) -> Result<PathBuf> {
     write_atomic(&fodelta.join("HEAD"), b"ref: refs/heads/main\n", true)?;
 
     let (name, email) = detect_user();
-    Config::for_new_repo(name, email).save(&fodelta.join("config.toml"))?;
+    Config::for_new_repo(name, email, probe_symlinks(&fodelta))
+        .save(&fodelta.join("config.toml"))?;
 
     Ok(root)
+}
+
+/// Probe whether this directory can hold a symbolic link.
+///
+/// Git does the same at `init`/`clone`: if creating a link fails (FAT, or
+/// Windows without Developer Mode / `SeCreateSymbolicLinkPrivilege`), it
+/// records `core.symlinks=false` so links check out as plain files instead of
+/// failing the whole restore.
+fn probe_symlinks(fodelta: &Path) -> bool {
+    let probe = fodelta.join(format!(".symlink-probe-{}", std::process::id()));
+    let _ = fs::remove_file(&probe);
+    let created = create_probe_symlink(&probe);
+    let _ = fs::remove_file(&probe);
+    created
+}
+
+#[cfg(unix)]
+fn create_probe_symlink(probe: &Path) -> bool {
+    std::os::unix::fs::symlink("probe", probe).is_ok()
+}
+
+#[cfg(windows)]
+fn create_probe_symlink(probe: &Path) -> bool {
+    std::os::windows::fs::symlink_file("probe", probe).is_ok()
+}
+
+#[cfg(not(any(unix, windows)))]
+fn create_probe_symlink(_probe: &Path) -> bool {
+    false
 }
 
 /// Derive a default identity from the environment. The user can edit it with
@@ -116,6 +146,13 @@ mod tests {
         fs::create_dir_all(&nested).unwrap();
         let error = init(&nested).unwrap_err();
         assert!(matches!(error, FodeltaError::NestedRepository { .. }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probes_symlinks_on_unix() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(probe_symlinks(dir.path()));
     }
 
     #[test]

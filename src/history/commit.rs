@@ -38,7 +38,8 @@ pub fn create_commit(repo: &Repository, options: &CommitOptions) -> Result<Commi
     let head_oid = repo.head_oid()?;
     let head_map = head_tree(repo)?;
     let tracked: BTreeSet<Vec<u8>> = head_map.keys().cloned().collect();
-    let worktree = scan::scan(&repo.root, &tracked)?;
+    let mut worktree = scan::scan(&repo.root, &tracked)?;
+    scan::reinterpret_symlink_fallback(&mut worktree, &head_map, repo.config.core.symlinks);
     let store = repo.store();
     let cache = StatCache::load(&repo.fodelta.join("stat-cache"));
     let max_file_size = repo
@@ -74,7 +75,7 @@ pub fn create_commit(repo: &Repository, options: &CommitOptions) -> Result<Commi
             new_map.insert(
                 entry.path.clone(),
                 TreeEntryInfo {
-                    mode: entry.stat.mode,
+                    mode: entry.tree_mode(),
                     oid,
                 },
             );
@@ -128,7 +129,7 @@ pub fn create_commit(repo: &Repository, options: &CommitOptions) -> Result<Commi
                 new_map.insert(
                     entry.path.clone(),
                     TreeEntryInfo {
-                        mode: entry.stat.mode,
+                        mode: entry.tree_mode(),
                         oid,
                     },
                 );
@@ -179,6 +180,14 @@ fn resolve_entry(
     allow_large: bool,
 ) -> Result<ObjectId> {
     ensure_size(entry, limit, allow_large)?;
+    if entry.symlink_fallback {
+        if let Some(oid) = cache.lookup(&entry.path, entry.stat)
+            && store.exists(oid)
+        {
+            return Ok(oid);
+        }
+        return store.write_file(&entry.absolute(&repo.root));
+    }
     match entry.kind {
         EntryKind::Symlink => {
             let target = scan::symlink_target_bytes(&entry.absolute(&repo.root))?;

@@ -1,6 +1,6 @@
 # 规格覆盖
 
-当前共 215 个测试（`cargo test --all-targets`）。测试分布：
+当前共 223 个测试（`cargo test --all-targets`）。测试分布：
 
 | 能力 | Requirement | Scenario | 主要测试 |
 |------|-------------|----------|----------|
@@ -53,4 +53,4 @@
   精确/相似度重命名、阈值与 `--no-renames`、`--diff-filter`、空白忽略、histogram；
   `tests/log_show.rs` 覆盖 show/log --stat 中对带修改重命名的补丁与统计。
 
-以上手工项与自动化测试共同覆盖 48 条 Requirement / 144 个 Scenario。
+以上手工项与自动化测试共同覆盖 48 条 Requirement / 148 个 Scenario。
