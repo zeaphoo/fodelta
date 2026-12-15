@@ -8,6 +8,7 @@ use std::time::UNIX_EPOCH;
 
 use ignore::WalkBuilder;
 
+use crate::filter::Filter;
 use crate::history::tree_map::TreeMap;
 use crate::odb::{MODE_SYMLINK, ObjectId, ObjectStore};
 use crate::repo::discover::DOT_DIR;
@@ -80,30 +81,43 @@ pub fn reinterpret_symlink_fallback(entries: &mut [WorktreeEntry], head: &TreeMa
 /// Scan the working tree, applying `.gitignore` rules, and add tracked paths
 /// that would otherwise be hidden by an ignore rule.
 pub fn scan(root: &Path, tracked: &BTreeSet<Vec<u8>>) -> Result<Vec<WorktreeEntry>> {
+    scan_with(root, tracked, None)
+}
+
+/// Scan under an optional strict filter. A filtered scan does not re-add
+/// tracked paths hidden by ignore rules, so an accidental build output leaves
+/// the next snapshot instead of sticking to `HEAD` forever.
+pub fn scan_with(
+    root: &Path,
+    tracked: &BTreeSet<Vec<u8>>,
+    filter: Option<&Filter>,
+) -> Result<Vec<WorktreeEntry>> {
     let mut entries: BTreeMap<Vec<u8>, WorktreeEntry> = BTreeMap::new();
-    for entry in walk(root, true)? {
+    for entry in walk(root, true, filter)? {
         entries.insert(entry.path.clone(), entry);
     }
-    for relative in tracked {
-        if entries.contains_key(relative) {
-            continue;
-        }
-        let absolute = path::join(root, relative);
-        match fs::symlink_metadata(&absolute) {
-            Ok(metadata) if metadata.is_dir() => {
-                // The tracked file was replaced by a directory; the directory's
-                // children are already part of the walk.
+    if filter.is_none() {
+        for relative in tracked {
+            if entries.contains_key(relative) {
+                continue;
             }
-            Ok(_) => {
-                let entry = entry_from_path(&absolute, relative.clone())?;
-                entries.insert(entry.path.clone(), entry);
+            let absolute = path::join(root, relative);
+            match fs::symlink_metadata(&absolute) {
+                Ok(metadata) if metadata.is_dir() => {
+                    // The tracked file was replaced by a directory; the directory's
+                    // children are already part of the walk.
+                }
+                Ok(_) => {
+                    let entry = entry_from_path(&absolute, relative.clone())?;
+                    entries.insert(entry.path.clone(), entry);
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) => {}
+                Err(error) => return Err(error.into()),
             }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) => {}
-            Err(error) => return Err(error.into()),
         }
     }
     Ok(entries.into_values().collect())
@@ -112,10 +126,19 @@ pub fn scan(root: &Path, tracked: &BTreeSet<Vec<u8>>) -> Result<Vec<WorktreeEntr
 /// Scan every supported file, including ignored ones. Used by `status
 /// --ignored`.
 pub fn scan_all(root: &Path) -> Result<Vec<WorktreeEntry>> {
-    walk(root, false)
+    walk(root, false, None)
 }
 
-fn walk(root: &Path, respect_gitignore: bool) -> Result<Vec<WorktreeEntry>> {
+fn walk(
+    root: &Path,
+    respect_gitignore: bool,
+    filter: Option<&Filter>,
+) -> Result<Vec<WorktreeEntry>> {
+    let owned_root = root.to_path_buf();
+    let owned_filter = filter.cloned();
+    let filter_error: std::sync::Arc<std::sync::Mutex<Option<FodeltaError>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(None));
+    let filter_error_for_walk = std::sync::Arc::clone(&filter_error);
     let mut builder = WalkBuilder::new(root);
     builder
         .hidden(false)
@@ -126,7 +149,7 @@ fn walk(root: &Path, respect_gitignore: bool) -> Result<Vec<WorktreeEntry>> {
         .parents(false)
         .require_git(false)
         .follow_links(false)
-        .filter_entry(|entry| {
+        .filter_entry(move |entry| {
             if entry.depth() == 0 {
                 return true;
             }
@@ -138,6 +161,22 @@ fn walk(root: &Path, respect_gitignore: bool) -> Result<Vec<WorktreeEntry>> {
                 && entry.path().join(DOT_DIR).is_dir()
             {
                 return false;
+            }
+            if let Some(filter) = owned_filter.as_ref()
+                && let Ok(relative) = entry.path().strip_prefix(&owned_root)
+            {
+                let relative = path::path_to_bytes(relative);
+                let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+                match filter.hides_builtin(&relative, is_dir) {
+                    Ok(true) => return false,
+                    Ok(false) => {}
+                    Err(error) => {
+                        *filter_error_for_walk
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error);
+                        return false;
+                    }
+                }
             }
             true
         });
@@ -170,6 +209,13 @@ fn walk(root: &Path, respect_gitignore: bool) -> Result<Vec<WorktreeEntry>> {
             })?;
         let relative = path::path_to_bytes(relative);
         entries.push(entry_from_path(entry.path(), relative)?);
+    }
+    if let Some(error) = filter_error
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+    {
+        return Err(error);
     }
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(entries)

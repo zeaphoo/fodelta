@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `--filter-ignored` provides a strict snapshot view for automated checkpoint tools: ignore rules
+  also hide paths that were already tracked, and common build/cache output such as `target/` and
+  `node_modules/` is skipped unless `.gitignore` re-includes it or Git tracks it. The worktree is
+  never modified, and old commits read through the filtered view no longer show those artifacts as
+  changes.
+
+### 中文
+
+**新增**
+
+- 新增 `--filter-ignored`，为自动打点工具提供严格的快照视图：忽略规则对已跟踪路径同样生效，
+  `target/`、`node_modules/` 等常见构建/缓存产物默认跳过，除非 `.gitignore` 显式取反或 Git 正在
+  跟踪。该模式不会修改工作区，按过滤视图读取旧提交时也不会再把这类产物显示为变更。
+
 ## [0.3.2] - 2026-12-11
 
 ### Added

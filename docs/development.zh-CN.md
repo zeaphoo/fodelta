@@ -34,6 +34,7 @@ src/
 ├── diff/         树 diff、文本 diff、渲染
 ├── safety.rs     安全快照
 ├── maintenance/  gc、fsck、可达性
+├── filter.rs     自动打点的严格快照视图
 ├── ignore.rs     .gitignore 诊断
 └── util/         原子写、路径、时间、十六进制
 tests/            集成测试（init、status、commit、diff 等）

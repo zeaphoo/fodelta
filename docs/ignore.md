@@ -42,6 +42,19 @@ fodelta status          # build.log is still tracked
 
 Only ignored files that were never committed are hidden and skipped.
 
+## Strict filter for automated checkpoints
+
+`--filter-ignored` changes this one rule for callers that snapshot an agent's working tree: ignore
+rules also hide tracked paths, and common build/cache directories (`target/`, `node_modules/`,
+`dist/`, `build/`, `__pycache__/`, `.cache/`, `.pytest_cache/`, `.mypy_cache/`, `.next/`, `.turbo/`,
+`coverage/`, `vendor/`) and `.pyc`/`.DS_Store` files are skipped by default.
+
+- A `.gitignore` rule wins over the defaults; `!target/` re-includes a default directory.
+- If a Git worktree tracks a path under one of those defaults, the directory stays visible. An
+  explicit `.gitignore` ignore rule still hides it.
+- Filtered paths are omitted from new snapshots and hidden from status/diff/log/show change lists,
+  including when reading old revisions. Nothing is deleted from the worktree.
+
 ## Committing an ignored file
 
 A normal commit and `commit -- <path>` both refuse an untracked ignored file. Naming it explicitly

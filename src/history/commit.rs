@@ -3,6 +3,7 @@
 use rayon::prelude::*;
 use std::collections::BTreeSet;
 
+use crate::filter::Filter;
 use crate::history::head_tree;
 use crate::history::tree_map::{TreeEntryInfo, TreeMap, build_trees};
 use crate::odb::{Commit, ObjectId, ObjectKind};
@@ -10,7 +11,6 @@ use crate::repo::{MAIN_REF, Repository, refs};
 use crate::util::path;
 use crate::worktree::scan::{self, EntryKind, WorktreeEntry};
 use crate::worktree::stat_cache::StatCache;
-use crate::worktree::status::compute_status;
 use crate::{FodeltaError, Result};
 
 #[derive(Debug, Clone)]
@@ -18,6 +18,9 @@ pub struct CommitOptions {
     pub message: String,
     pub allow_empty: bool,
     pub allow_large_files: bool,
+    /// Treat ignore rules as a snapshot filter, even for tracked paths, and
+    /// skip common build/cache output. Used by automated checkpoint stores.
+    pub filter_ignored: bool,
     /// Repository-relative path prefixes. Empty means the whole tree.
     pub paths: Vec<Vec<u8>>,
 }
@@ -38,7 +41,8 @@ pub fn create_commit(repo: &Repository, options: &CommitOptions) -> Result<Commi
     let head_oid = repo.head_oid()?;
     let head_map = head_tree(repo)?;
     let tracked: BTreeSet<Vec<u8>> = head_map.keys().cloned().collect();
-    let mut worktree = scan::scan(&repo.root, &tracked)?;
+    let filter = options.filter_ignored.then(|| Filter::new(&repo.root));
+    let mut worktree = scan::scan_with(&repo.root, &tracked, filter.as_ref())?;
     scan::reinterpret_symlink_fallback(&mut worktree, &head_map, repo.config.core.symlinks);
     let store = repo.store();
     let cache = StatCache::load(&repo.fodelta.join("stat-cache"));
@@ -159,7 +163,7 @@ pub fn create_commit(repo: &Repository, options: &CommitOptions) -> Result<Commi
 
     update_stat_cache(repo, &selected_worktree, &options.paths)?;
 
-    let remaining = compute_status(repo, false)
+    let remaining = crate::worktree::status::compute_status_with(repo, false, filter.as_ref())
         .map(|report| report.total_changes())
         .unwrap_or(0);
 
@@ -289,6 +293,7 @@ mod tests {
                 message: "commit".to_string(),
                 allow_empty: false,
                 allow_large_files: false,
+                filter_ignored: false,
                 paths,
             },
         )
@@ -405,6 +410,7 @@ mod tests {
                 message: "empty".to_string(),
                 allow_empty: true,
                 allow_large_files: false,
+                filter_ignored: false,
                 paths: Vec::new(),
             },
         )
@@ -429,6 +435,7 @@ mod tests {
                 message: "big".to_string(),
                 allow_empty: false,
                 allow_large_files: true,
+                filter_ignored: false,
                 paths: Vec::new(),
             },
         );

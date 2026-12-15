@@ -1,0 +1,195 @@
+mod common;
+
+use std::process::Output;
+
+use common::TestRepo;
+
+fn run(repo: &TestRepo, args: &[&str]) -> Output {
+    repo.command().args(args).output().expect("run fodelta")
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn assert_ok(output: &Output) {
+    assert!(
+        output.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout(output),
+        stderr(output)
+    );
+}
+
+#[test]
+fn filtered_view_hides_ignored_tracked_paths_everywhere() {
+    let repo = TestRepo::new();
+    assert_ok(&run(&repo, &["init"]));
+    repo.write("target/debug/liba.rlib", b"old");
+    repo.write("src/a.rs", b"a");
+    assert_ok(&run(&repo, &["commit", "-m", "before"]));
+    let before = stdout(&run(&repo, &["log", "--oneline"]))
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+
+    repo.write(".gitignore", b"*.rlib\n/target/\n");
+    repo.write("target/debug/liba.rlib", b"new");
+    repo.write("src/a.rs", b"a2");
+
+    let default_status = stdout(&run(&repo, &["status"]));
+    assert!(
+        default_status.contains("target/debug/liba.rlib"),
+        "{default_status}"
+    );
+    let filtered_status = stdout(&run(&repo, &["--filter-ignored", "status"]));
+    assert!(!filtered_status.contains("liba.rlib"), "{filtered_status}");
+    assert!(filtered_status.contains("src/a.rs"), "{filtered_status}");
+    assert!(filtered_status.contains(".gitignore"), "{filtered_status}");
+
+    let default_diff = stdout(&run(&repo, &["diff", "--name-status"]));
+    assert!(
+        default_diff.contains("target/debug/liba.rlib"),
+        "{default_diff}"
+    );
+    let filtered_diff = stdout(&run(&repo, &["--filter-ignored", "diff", "--name-status"]));
+    assert!(!filtered_diff.contains("liba.rlib"), "{filtered_diff}");
+    assert!(filtered_diff.contains("src/a.rs"), "{filtered_diff}");
+
+    assert_ok(&run(&repo, &["--filter-ignored", "commit", "-m", "clean"]));
+    let after = stdout(&run(&repo, &["log", "--oneline"]))
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+    let missing = run(&repo, &["show", "HEAD:target/debug/liba.rlib"]);
+    assert_eq!(missing.status.code(), Some(2), "{}", stderr(&missing));
+
+    let old_diff = stdout(&run(&repo, &["diff", &before, &after, "--name-status"]));
+    assert!(old_diff.contains("target/debug/liba.rlib"), "{old_diff}");
+    let filtered_old_diff = stdout(&run(
+        &repo,
+        &["--filter-ignored", "diff", &before, &after, "--name-status"],
+    ));
+    assert!(
+        !filtered_old_diff.contains("liba.rlib"),
+        "{filtered_old_diff}"
+    );
+
+    let log_stat = stdout(&run(&repo, &["--filter-ignored", "log", "--stat"]));
+    assert!(!log_stat.contains("liba.rlib"), "{log_stat}");
+    let show = stdout(&run(&repo, &["--filter-ignored", "show", &after]));
+    assert!(!show.contains("liba.rlib"), "{show}");
+}
+
+#[test]
+fn builtin_output_dirs_are_skipped_unless_explicitly_reincluded() {
+    let repo = TestRepo::new();
+    assert_ok(&run(&repo, &["init"]));
+    repo.write("src/main.rs", b"fn main() {}\n");
+    repo.write("target/debug/app.rlib", b"bin");
+    repo.write("node_modules/pkg/index.js", b"module.exports = 1;\n");
+    repo.write("src/generated.pyc", b"bytecode");
+    repo.write(".DS_Store", b"junk");
+    assert_ok(&run(
+        &repo,
+        &["--filter-ignored", "commit", "-m", "filtered"],
+    ));
+
+    for hidden in [
+        "HEAD:target/debug/app.rlib",
+        "HEAD:node_modules/pkg/index.js",
+        "HEAD:src/generated.pyc",
+    ] {
+        let output = run(&repo, &["show", hidden]);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{hidden}: {}",
+            stdout(&output)
+        );
+    }
+    assert_eq!(
+        run(&repo, &["show", "HEAD:src/main.rs"]).status.code(),
+        Some(0)
+    );
+
+    // A .gitignore negation opts a default-excluded directory back in.
+    repo.write(".gitignore", b"!target/\n");
+    repo.write("target/kept.txt", b"kept");
+    assert_ok(&run(
+        &repo,
+        &["--filter-ignored", "commit", "-m", "keep target"],
+    ));
+    assert_eq!(
+        run(&repo, &["show", "HEAD:target/kept.txt"]).status.code(),
+        Some(0)
+    );
+}
+
+#[test]
+fn builtin_output_dirs_do_not_hide_files_git_tracks() {
+    let git_ok = std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !git_ok {
+        return;
+    }
+    let repo = TestRepo::new();
+    let init = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo.path())
+        .arg("init")
+        .output()
+        .expect("run git");
+    if !init.status.success() {
+        return;
+    }
+    repo.write("target/tracked.txt", b"tracked");
+    let add = std::process::Command::new("git")
+        .args([
+            "-C",
+            repo.path().to_str().unwrap(),
+            "add",
+            "-f",
+            "target/tracked.txt",
+        ])
+        .output()
+        .expect("run git add");
+    assert!(add.status.success());
+    assert_ok(&run(&repo, &["init"]));
+    assert_ok(&run(
+        &repo,
+        &["--filter-ignored", "commit", "-m", "git tracked"],
+    ));
+    assert_eq!(
+        run(&repo, &["show", "HEAD:target/tracked.txt"])
+            .status
+            .code(),
+        Some(0)
+    );
+}
+
+#[test]
+fn filter_flag_is_rejected_for_worktree_writing_commands() {
+    let repo = TestRepo::new();
+    assert_ok(&run(&repo, &["init"]));
+    for args in [
+        vec!["--filter-ignored", "restore"],
+        vec!["--filter-ignored", "rollback", "HEAD"],
+    ] {
+        let output = run(&repo, &args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(
+            stderr(&output).contains("--filter-ignored"),
+            "{}",
+            stderr(&output)
+        );
+    }
+}

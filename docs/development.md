@@ -34,6 +34,7 @@ src/
 ├── diff/         tree diff, text diff, rendering
 ├── safety.rs     safety snapshots
 ├── maintenance/  gc, fsck, reachability
+├── filter.rs     strict snapshot view for automated checkpoints
 ├── ignore.rs     .gitignore diagnostics
 └── util/         atomic writes, paths, time, hex
 tests/            integration tests (init, status, commit, diff, ...)

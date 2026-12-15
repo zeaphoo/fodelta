@@ -11,6 +11,7 @@ use thiserror::Error;
 
 pub mod cli;
 pub mod diff;
+pub mod filter;
 pub mod history;
 pub mod ignore;
 pub mod maintenance;

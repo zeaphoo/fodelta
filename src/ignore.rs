@@ -111,7 +111,7 @@ fn not_ignored() -> IgnoreVerdict {
     }
 }
 
-fn builtin_reason(root: &Path, relative: &[u8]) -> Option<String> {
+pub(crate) fn builtin_reason(root: &Path, relative: &[u8]) -> Option<String> {
     let first = relative.split(|byte| *byte == b'/').next()?;
     if first == b".fodelta" || first == b".git" {
         return Some("built-in repository directory".to_string());

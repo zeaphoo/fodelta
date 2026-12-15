@@ -21,6 +21,7 @@ fn bench_status(c: &mut Criterion) {
             message: "seed".to_string(),
             allow_empty: false,
             allow_large_files: false,
+            filter_ignored: false,
             paths: Vec::new(),
         },
     )
@@ -38,6 +39,7 @@ fn bench_status(c: &mut Criterion) {
                     message: "noop".to_string(),
                     allow_empty: false,
                     allow_large_files: false,
+                    filter_ignored: false,
                     paths: Vec::new(),
                 },
             );

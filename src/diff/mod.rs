@@ -6,6 +6,7 @@ pub mod text;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Result;
+use crate::filter::Filter;
 use crate::history::revparse::read_commit;
 use crate::history::tree_map::{TreeEntryInfo, TreeMap, flatten_tree, head_tree};
 use crate::odb::{Commit, MODE_SYMLINK, ObjectId};
@@ -104,9 +105,16 @@ pub fn rev_side(repo: &Repository, oid: ObjectId) -> Result<DiffSide<'_>> {
 }
 
 pub fn worktree_side(repo: &Repository) -> Result<DiffSide<'_>> {
+    worktree_side_with(repo, None)
+}
+
+pub fn worktree_side_with<'a>(
+    repo: &'a Repository,
+    filter: Option<&Filter>,
+) -> Result<DiffSide<'a>> {
     Ok(DiffSide {
         repo,
-        map: worktree_map(repo)?,
+        map: worktree_map_with(repo, filter)?,
         kind: SideKind::Worktree,
     })
 }
@@ -114,9 +122,13 @@ pub fn worktree_side(repo: &Repository) -> Result<DiffSide<'_>> {
 /// Build a `path -> (mode, oid)` map for the working tree without writing any
 /// objects.
 pub fn worktree_map(repo: &Repository) -> Result<TreeMap> {
+    worktree_map_with(repo, None)
+}
+
+pub fn worktree_map_with(repo: &Repository, filter: Option<&Filter>) -> Result<TreeMap> {
     let head = head_tree(repo)?;
     let tracked: BTreeSet<Vec<u8>> = head.keys().cloned().collect();
-    let mut entries = scan::scan(&repo.root, &tracked)?;
+    let mut entries = scan::scan_with(&repo.root, &tracked, filter)?;
     scan::reinterpret_symlink_fallback(&mut entries, &head, repo.config.core.symlinks);
     let cache = StatCache::load(&repo.fodelta.join("stat-cache"));
     let store = repo.store();

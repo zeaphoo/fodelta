@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use crate::Result;
+use crate::filter::Filter;
 use crate::history::head_tree;
 use crate::repo::Repository;
 use crate::worktree::scan;
@@ -36,10 +37,29 @@ impl StatusReport {
 }
 
 pub fn compute_status(repo: &Repository, include_ignored: bool) -> Result<StatusReport> {
-    let head = head_tree(repo)?;
+    compute_status_with(repo, include_ignored, None)
+}
+
+pub fn compute_status_with(
+    repo: &Repository,
+    include_ignored: bool,
+    filter: Option<&Filter>,
+) -> Result<StatusReport> {
+    let mut head = head_tree(repo)?;
+    if let Some(filter) = filter {
+        // A filtered view hides paths ignored today on both sides, including
+        // ones an earlier snapshot accidentally tracked.
+        let mut kept = crate::history::TreeMap::new();
+        for (path, info) in head {
+            if !filter.is_filtered(&path, false)? {
+                kept.insert(path, info);
+            }
+        }
+        head = kept;
+    }
     let unborn = repo.head_oid()?.is_none();
     let tracked: BTreeSet<Vec<u8>> = head.keys().cloned().collect();
-    let mut entries = scan::scan(&repo.root, &tracked)?;
+    let mut entries = scan::scan_with(&repo.root, &tracked, filter)?;
     scan::reinterpret_symlink_fallback(&mut entries, &head, repo.config.core.symlinks);
     let cache = StatCache::load(&repo.fodelta.join("stat-cache"));
     let store = repo.store();

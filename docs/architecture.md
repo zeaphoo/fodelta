@@ -40,9 +40,11 @@ There is no persistent index. `commit` takes the working tree as its input:
 - Without paths: scan every non-ignored file, including untracked new files.
 - With paths: start from the parent tree and replace only the selected paths; everything else keeps
   the parent's content.
-- Ignore rules come only from `.gitignore` files. Tracked files win over later ignore rules.
-  `init` appends `.fodelta/` to Git's local exclude (or `.gitignore`), but that only keeps Git
-  clean; it does not change fodelta's own ignore sources.
+- Ignore rules come only from `.gitignore` files. Tracked files win over later ignore rules by
+  default; `--filter-ignored` opts into a strict snapshot view where they stay hidden and common
+  build/cache output is skipped unless re-included or Git-tracked. `init` appends `.fodelta/` to
+  Git's local exclude (or `.gitignore`), but that only keeps Git clean; it does not change
+  fodelta's own ignore sources.
 - A tree identical to the parent is rejected unless `--allow-empty` is given.
 
 ## Status and diff

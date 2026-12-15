@@ -40,6 +40,19 @@ fodelta status          # build.log 仍然被跟踪
 
 只有从未被提交过的忽略文件才会被隐藏和跳过。
 
+## 自动打点的严格过滤
+
+`--filter-ignored` 为自动记录 Agent 工作区的调用方改变这一点：忽略规则对已跟踪路径同样生效，
+并默认跳过常见构建/缓存目录（`target/`、`node_modules/`、`dist/`、`build/`、`__pycache__/`、
+`.cache/`、`.pytest_cache/`、`.mypy_cache/`、`.next/`、`.turbo/`、`coverage/`、`vendor/`）以及
+`.pyc`、`.DS_Store` 文件。
+
+- `.gitignore` 规则优先于内置默认值；`!target/` 可重新纳入默认排除的目录。
+- 如果 Git 工作区在这些默认目录下跟踪了文件，该目录会保留可见；显式写在 `.gitignore` 中的忽略
+  规则仍然优先将其隐藏。
+- 被过滤的路径不会进入新快照，也会从 status/diff/log/show 的变更列表中隐藏，包括读取旧版本时。
+  不会删除工作区中的任何文件。
+
 ## 提交被忽略的文件
 
 默认提交和 `commit -- <path>` 都不会提交未跟踪的忽略文件。显式指定时会报错：

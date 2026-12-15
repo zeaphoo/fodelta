@@ -5,7 +5,7 @@
 ## Global options
 
 ```text
-fodelta [-C <DIR>] [--color auto|always|never] [--jobs N] [-q] <command>
+fodelta [-C <DIR>] [--color auto|always|never] [--jobs N] [-q] [--filter-ignored] <command>
 ```
 
 - `-C <DIR>` — start repository discovery from this directory.
@@ -13,6 +13,11 @@ fodelta [-C <DIR>] [--color auto|always|never] [--jobs N] [-q] <command>
   `NO_COLOR`; an explicit `always` wins.
 - `--jobs N` — worker threads for hashing/compression during commit; defaults to the CPU count.
 - `-q` — reduce progress output.
+- `--filter-ignored` — strict snapshot view for automated checkpoint tools. Ignore rules apply to
+  tracked paths too, and common build/cache output (`target/`, `node_modules/`, `dist/`, `build/`,
+  `__pycache__/`, `.cache/` and similar) is skipped unless `.gitignore` explicitly re-includes it
+  with `!pattern` or Git tracks it. It affects `status`, `commit`, `diff`, `log --stat` and
+  `show <rev>` commit diffs; `restore` and `rollback` reject it. The worktree is never modified.
 
 ## init
 
@@ -55,7 +60,10 @@ fodelta commit -m "only docs" -- docs/ README.md
 fodelta commit -m "empty" --allow-empty
 ```
 
-- Without paths: a full snapshot; every untracked, non-ignored new file is included.
+- Without paths: a full snapshot; every untracked, non-ignored new file is included. With
+  `--filter-ignored`, paths hidden by the strict filter are omitted from the new tree even when
+  they were tracked in `HEAD`, so the next real commit drops them from the snapshot without
+  touching the worktree.
 - With paths: commit only those files or directory prefixes. Other changes stay in the worktree and
   no persistent exclusion state is recorded.
 - An ignored untracked file is refused even when named explicitly; add a `!path` rule to
@@ -87,7 +95,8 @@ fodelta show HEAD:src/main.rs
 ```
 
 `show <rev>` prints commit metadata and the change list against its parent; `show <rev>:<path>`
-writes that blob verbatim to stdout.
+writes that blob verbatim to stdout. With `--filter-ignored`, the change list hides filtered paths;
+reading a pinned blob still returns its verbatim bytes.
 
 ## diff
 
@@ -147,6 +156,8 @@ Git-style output and options:
   `--name-status` still lists the file, as Git does.
 - `--diff-algorithm myers|patience|histogram`; also configurable as `diff.algorithm`.
 - `--diff-filter=ADMRT` limits statuses. A/D/M/R/T are supported; C/U/X/B are not.
+- `--filter-ignored` hides changes whose new path is filtered, including changes read from older
+  revisions, so artifact noise does not reappear when browsing history.
 
 ## restore
 

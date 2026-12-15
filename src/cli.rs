@@ -12,8 +12,9 @@ use crate::diff::render::{RenderOptions, render as render_diff};
 use crate::diff::text::WhitespaceOptions;
 use crate::diff::{
     DiffAlgorithm, FileChange, FileChangeKind, RenameOptions, detect_renames, diff_trees,
-    diff_trees_with, head_side, rev_side, worktree_side,
+    diff_trees_with, head_side, rev_side, worktree_side_with,
 };
+use crate::filter::Filter;
 use crate::history::{
     CommitOptions, LogOptions, RollbackOptions, ShowOutput, create_commit, log_entries,
     rollback as rollback_history, show,
@@ -25,8 +26,8 @@ use crate::repo::{Repository, git_exclude};
 use crate::safety as safety_store;
 use crate::util::path;
 use crate::util::time;
-use crate::worktree::compute_status;
 use crate::worktree::restore::{RestoreOptions, restore as restore_worktree};
+use crate::worktree::{compute_status, compute_status_with};
 use crate::{ExitCode, FodeltaError, Result};
 
 /// A local, single-branch directory version control tool.
@@ -54,6 +55,11 @@ pub struct Cli {
     /// Suppress progress output.
     #[arg(short = 'q', long, global = true)]
     pub quiet: bool,
+
+    /// Treat ignore rules as a snapshot filter: ignored paths stay hidden
+    /// even when tracked, and common build/cache output is skipped.
+    #[arg(long = "filter-ignored", global = true)]
+    pub filter_ignored: bool,
 
     #[command(subcommand)]
     pub command: Command,
@@ -318,6 +324,7 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode> {
         quiet,
         color,
         jobs,
+        filter_ignored,
     } = cli;
 
     let color_enabled = match color {
@@ -337,6 +344,12 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode> {
         let _ = rayon::ThreadPoolBuilder::new()
             .num_threads(jobs)
             .build_global();
+    }
+
+    if filter_ignored && matches!(command, Command::Restore { .. } | Command::Rollback { .. }) {
+        return Err(FodeltaError::Config(
+            "--filter-ignored is not supported with restore or rollback".to_string(),
+        ));
     }
 
     let start = resolve_start(&cwd)?;
@@ -389,21 +402,36 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::Success)
         }
         Command::Config { key, value } => cmd_config(&start, key, value),
-        Command::Status { ignored } => cmd_status(&start, ignored),
+        Command::Status { ignored } => cmd_status(&start, ignored, filter_ignored),
         Command::Commit {
             message,
             allow_empty,
             allow_large_files,
             paths,
-        } => cmd_commit(&start, message, allow_empty, allow_large_files, &paths),
+        } => cmd_commit(
+            &start,
+            message,
+            allow_empty,
+            allow_large_files,
+            filter_ignored,
+            &paths,
+        ),
         Command::Log {
             oneline,
             limit,
             stat,
             reverse,
             paths,
-        } => cmd_log(&start, oneline, limit, stat, reverse, &paths),
-        Command::Show { rev } => cmd_show(&start, &rev),
+        } => cmd_log(
+            &start,
+            oneline,
+            limit,
+            stat,
+            reverse,
+            filter_ignored,
+            &paths,
+        ),
+        Command::Show { rev } => cmd_show(&start, &rev, filter_ignored),
         Command::Diff {
             revs,
             stat,
@@ -442,6 +470,7 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode> {
             rename_threshold,
             no_renames,
             diff_filter,
+            filter_ignored,
             &paths,
         ),
         Command::Restore {
@@ -631,6 +660,7 @@ fn cmd_diff(
     rename_threshold: Option<u8>,
     no_renames: bool,
     diff_filter: Option<String>,
+    filter_ignored: bool,
     paths: &[PathBuf],
 ) -> Result<ExitCode> {
     let repo = Repository::open(start)?;
@@ -672,11 +702,18 @@ fn cmd_diff(
     }
 
     let specs = resolve_specs(&repo, start, paths)?;
+    let view_filter = filter_ignored.then(|| Filter::new(&repo.root));
     let (left, right) = match revs {
-        [] => (head_side(&repo)?, worktree_side(&repo)?),
+        [] => (
+            head_side(&repo)?,
+            worktree_side_with(&repo, view_filter.as_ref())?,
+        ),
         [rev] => {
             let oid = crate::history::resolve(&repo, rev)?;
-            (rev_side(&repo, oid)?, worktree_side(&repo)?)
+            (
+                rev_side(&repo, oid)?,
+                worktree_side_with(&repo, view_filter.as_ref())?,
+            )
         }
         [first, second] => {
             let first = crate::history::resolve(&repo, first)?;
@@ -692,6 +729,15 @@ fn cmd_diff(
     };
     let mut changes = diff_trees_with(&left.map, &right.map, renames.enabled);
     detect_renames(&left, &right, &mut changes, renames)?;
+    if let Some(view_filter) = view_filter.as_ref() {
+        let mut kept = Vec::with_capacity(changes.len());
+        for change in changes {
+            if !view_filter.is_filtered(&change.path, false)? {
+                kept.push(change);
+            }
+        }
+        changes = kept;
+    }
     if let Some(filter) = &filter {
         changes.retain(|change| filter.contains(change.kind.letter()));
     }
@@ -1021,9 +1067,11 @@ fn cmd_log(
     limit: Option<usize>,
     stat: bool,
     reverse: bool,
+    filter_ignored: bool,
     paths: &[PathBuf],
 ) -> Result<ExitCode> {
     let repo = Repository::open(start)?;
+    let view_filter = filter_ignored.then(|| Filter::new(&repo.root));
     let specs = resolve_specs(&repo, start, paths)?;
     let entries = log_entries(
         &repo,
@@ -1064,6 +1112,15 @@ fn cmd_log(
             let (left, right) = crate::diff::commit_sides(&repo, &entry.commit)?;
             let mut changes = diff_trees(&left.map, &right.map);
             detect_renames(&left, &right, &mut changes, RenameOptions::default())?;
+            if let Some(view_filter) = view_filter.as_ref() {
+                let mut kept = Vec::with_capacity(changes.len());
+                for change in changes {
+                    if !view_filter.is_filtered(&change.path, false)? {
+                        kept.push(change);
+                    }
+                }
+                changes = kept;
+            }
             if !changes.is_empty() {
                 println!();
             }
@@ -1129,8 +1186,9 @@ fn cmd_log(
     Ok(ExitCode::Success)
 }
 
-fn cmd_show(start: &std::path::Path, spec: &str) -> Result<ExitCode> {
+fn cmd_show(start: &std::path::Path, spec: &str, filter_ignored: bool) -> Result<ExitCode> {
     let repo = Repository::open(start)?;
+    let view_filter = filter_ignored.then(|| Filter::new(&repo.root));
     match show(&repo, spec)? {
         ShowOutput::Blob(bytes) => {
             use std::io::Write;
@@ -1159,6 +1217,15 @@ fn cmd_show(start: &std::path::Path, spec: &str) -> Result<ExitCode> {
             let (left, right) = crate::diff::commit_sides(&repo, &view.commit)?;
             let mut changes = diff_trees(&left.map, &right.map);
             detect_renames(&left, &right, &mut changes, RenameOptions::default())?;
+            if let Some(view_filter) = view_filter.as_ref() {
+                let mut kept = Vec::with_capacity(changes.len());
+                for change in changes {
+                    if !view_filter.is_filtered(&change.path, false)? {
+                        kept.push(change);
+                    }
+                }
+                changes = kept;
+            }
             if changes.is_empty() {
                 println!("(no changes)");
             } else {
@@ -1182,6 +1249,7 @@ fn cmd_commit(
     message: String,
     allow_empty: bool,
     allow_large_files: bool,
+    filter_ignored: bool,
     paths: &[PathBuf],
 ) -> Result<ExitCode> {
     let repo = Repository::open(start)?;
@@ -1192,6 +1260,7 @@ fn cmd_commit(
             message: message.clone(),
             allow_empty,
             allow_large_files,
+            filter_ignored,
             paths: specs,
         },
     )?;
@@ -1224,9 +1293,18 @@ fn resolve_specs(
     Ok(specs)
 }
 
-fn cmd_status(start: &std::path::Path, include_ignored: bool) -> Result<ExitCode> {
+fn cmd_status(
+    start: &std::path::Path,
+    include_ignored: bool,
+    filter_ignored: bool,
+) -> Result<ExitCode> {
     let repo = Repository::open(start)?;
-    let report = compute_status(&repo, include_ignored)?;
+    let report = if filter_ignored {
+        let filter = Filter::new(&repo.root);
+        compute_status_with(&repo, include_ignored, Some(&filter))?
+    } else {
+        compute_status(&repo, include_ignored)?
+    };
 
     if report.unborn {
         println!("no commits yet");

@@ -203,6 +203,7 @@ mod tests {
                 message: "seed".to_string(),
                 allow_empty: false,
                 allow_large_files: false,
+                filter_ignored: false,
                 paths: Vec::new(),
             },
         )

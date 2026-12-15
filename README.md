@@ -34,7 +34,8 @@ Git-compatible diff view, so the same UI can review both.
   parent; `rollback` appends a new commit instead of rewriting history.
 - **No index** — `commit` scans the working tree. `commit -- <path>` is a one-shot selection, not a
   persistent staging area.
-- **Worktree scan** — `.gitignore` semantics, tracked files win over later ignore rules, symlinks
+- **Worktree scan** — `.gitignore` semantics, tracked files win over later ignore rules (or use
+  `--filter-ignored` for an automated snapshot view where ignored paths always stay out), symlinks
   and executable bits, and a stat cache with a racy-timestamp guard.
 - **Diff engine** — tree comparison with rename detection, Git-style unified patches,
   Myers/Patience/Histogram algorithms, whitespace filters and a Git-compatible binary heuristic.

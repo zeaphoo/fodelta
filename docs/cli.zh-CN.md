@@ -5,13 +5,18 @@
 ## 全局选项
 
 ```text
-fodelta [-C <DIR>] [--color auto|always|never] [--jobs N] [-q] <command>
+fodelta [-C <DIR>] [--color auto|always|never] [--jobs N] [-q] [--filter-ignored] <command>
 ```
 
 - `-C <DIR>`：以指定目录为起点查找仓库。
 - `--color auto|always|never`：彩色输出策略；`auto` 仅在终端着色并尊重 `NO_COLOR`，显式 `always` 优先。
 - `--jobs N`：提交时并行哈希/压缩的工作线程数，默认等于 CPU 数。
 - `-q`：减少提示输出。
+- `--filter-ignored`：面向自动打点工具的严格快照视图。忽略规则对已跟踪路径同样生效，
+  `target/`、`node_modules/`、`dist/`、`build/`、`__pycache__/`、`.cache/` 等常见构建/缓存产物
+  默认跳过，除非 `.gitignore` 用 `!pattern` 显式取反或 Git 正在跟踪。影响 `status`、`commit`、
+  `diff`、`log --stat` 与 `show <rev>` 的提交 diff；`restore`、`rollback` 会拒绝该参数。不会修改
+  工作区。
 
 ## init
 
@@ -53,7 +58,9 @@ fodelta commit -m "only docs" -- docs/ README.md
 fodelta commit -m "empty" --allow-empty
 ```
 
-- 不带路径：全量快照，所有未跟踪且未忽略的新文件都会进入提交。
+- 不带路径：全量快照，所有未跟踪且未忽略的新文件都会进入提交。使用 `--filter-ignored` 时，
+  被严格过滤规则隐藏的路径即使已在 `HEAD` 中也不会进入新 tree，因此下一次真实提交会自动把它们
+  从快照中移除，而不触碰工作区文件。
 - 带路径：只提交指定文件或目录前缀下的变更；其他修改保留在工作区，不会被记录成任何排除状态。
 - 未跟踪且被忽略的文件即使显式指定也会被拒绝，需在 `.gitignore` 中加入 `!path`。
 - 提交信息不能为空。
