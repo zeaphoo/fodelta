@@ -9,7 +9,7 @@ use crate::history::tree_map::{TreeEntryInfo, TreeMap, build_trees};
 use crate::odb::{Commit, ObjectId, ObjectKind};
 use crate::repo::{MAIN_REF, Repository, refs};
 use crate::util::path;
-use crate::worktree::scan::{self, EntryKind, WorktreeEntry};
+use crate::worktree::scan::{self, EntryKind, FilteredEntry, WorktreeEntry};
 use crate::worktree::stat_cache::StatCache;
 use crate::{FodeltaError, Result};
 
@@ -30,6 +30,7 @@ pub struct CommitOutcome {
     pub oid: ObjectId,
     pub changed: usize,
     pub remaining: usize,
+    pub filtered: Vec<FilteredEntry>,
 }
 
 pub fn create_commit(repo: &Repository, options: &CommitOptions) -> Result<CommitOutcome> {
@@ -42,7 +43,7 @@ pub fn create_commit(repo: &Repository, options: &CommitOptions) -> Result<Commi
     let head_map = head_tree(repo)?;
     let tracked: BTreeSet<Vec<u8>> = head_map.keys().cloned().collect();
     let filter = options.filter_ignored.then(|| Filter::new(&repo.root));
-    let mut worktree = scan::scan_with(&repo.root, &tracked, filter.as_ref())?;
+    let (mut worktree, filtered) = scan::scan_with_report(&repo.root, &tracked, filter.as_ref())?;
     scan::reinterpret_symlink_fallback(&mut worktree, &head_map, repo.config.core.symlinks);
     let store = repo.store();
     let cache = StatCache::load(&repo.fodelta.join("stat-cache"));
@@ -171,6 +172,7 @@ pub fn create_commit(repo: &Repository, options: &CommitOptions) -> Result<Commi
         oid,
         changed,
         remaining,
+        filtered,
     })
 }
 
@@ -183,13 +185,13 @@ fn resolve_entry(
     limit: u64,
     allow_large: bool,
 ) -> Result<ObjectId> {
-    ensure_size(entry, limit, allow_large)?;
     if entry.symlink_fallback {
         if let Some(oid) = cache.lookup(&entry.path, entry.stat)
             && store.exists(oid)
         {
             return Ok(oid);
         }
+        ensure_size(entry, limit, allow_large)?;
         return store.write_file(&entry.absolute(&repo.root));
     }
     match entry.kind {
@@ -202,18 +204,21 @@ fn resolve_entry(
             store.write_blob(&target)
         }
         EntryKind::File => {
-            if let Some(oid) = cache.lookup(&entry.path, entry.stat) {
-                if store.exists(oid) {
-                    return Ok(oid);
-                }
-                return store.write_file(&entry.absolute(&repo.root));
+            if let Some(oid) = cache.lookup(&entry.path, entry.stat)
+                && store.exists(oid)
+            {
+                return Ok(oid);
             }
+            // An unchanged tracked file can reuse its stored blob without
+            // re-checking the admission limit, so admitting a large file once
+            // does not block every later commit.
             if head.contains_key(&entry.path) {
                 let oid = store.hash_file(&entry.absolute(&repo.root))?;
                 if store.exists(oid) {
                     return Ok(oid);
                 }
             }
+            ensure_size(entry, limit, allow_large)?;
             store.write_file(&entry.absolute(&repo.root))
         }
     }
@@ -439,6 +444,31 @@ mod tests {
                 paths: Vec::new(),
             },
         );
+        assert!(outcome.is_ok(), "{outcome:?}");
+    }
+
+    #[test]
+    fn unchanged_large_file_does_not_need_the_flag_again() {
+        let (_dir, repo) = repo();
+        let mut config = repo.config.clone();
+        config.core.max_file_size_mb = 1;
+        config.save(&repo.config_path()).unwrap();
+        let repo = Repository::open(&repo.root).unwrap();
+        write(&repo, "big.bin", &vec![0u8; 1024 * 1024 + 512 * 1024]);
+        create_commit(
+            &repo,
+            &CommitOptions {
+                message: "big".to_string(),
+                allow_empty: false,
+                allow_large_files: true,
+                filter_ignored: false,
+                paths: Vec::new(),
+            },
+        )
+        .unwrap();
+
+        write(&repo, "small.txt", b"later");
+        let outcome = commit(&repo, Vec::new());
         assert!(outcome.is_ok(), "{outcome:?}");
     }
 }

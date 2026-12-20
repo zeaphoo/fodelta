@@ -177,6 +177,118 @@ fn builtin_output_dirs_do_not_hide_files_git_tracks() {
 }
 
 #[test]
+fn builtin_defaults_cover_common_language_build_output() {
+    let repo = TestRepo::new();
+    assert_ok(&run(&repo, &["init"]));
+    repo.write("src/Main.java", b"class Main {}\n");
+    repo.write("src/main.cpp", b"int main() {}\n");
+    repo.write("src/Program.cs", b"class Program {}\n");
+    repo.write("build/Main.class", b"bytecode");
+    repo.write("build/app.jar", b"jar");
+    repo.write("out/production/Main.class", b"bytecode");
+    repo.write(".gradle/8.0/checksums.bin", b"cache");
+    repo.write("cmake-build-debug/CMakeCache.txt", b"cache");
+    repo.write("src/main.o", b"obj");
+    repo.write("src/libfoo.a", b"archive");
+    repo.write("bin/Debug/app.exe", b"binary");
+    repo.write("bin/Debug/app.pdb", b"symbols");
+    repo.write("obj/Debug/app.dll", b"binary");
+    repo.write("TestResults/results.trx", b"results");
+    repo.write("pkg/foo.test", b"binary");
+    assert_ok(&run(
+        &repo,
+        &["--filter-ignored", "commit", "-m", "filtered"],
+    ));
+
+    for hidden in [
+        "HEAD:build/Main.class",
+        "HEAD:build/app.jar",
+        "HEAD:out/production/Main.class",
+        "HEAD:.gradle/8.0/checksums.bin",
+        "HEAD:cmake-build-debug/CMakeCache.txt",
+        "HEAD:src/main.o",
+        "HEAD:src/libfoo.a",
+        "HEAD:bin/Debug/app.exe",
+        "HEAD:bin/Debug/app.pdb",
+        "HEAD:obj/Debug/app.dll",
+        "HEAD:TestResults/results.trx",
+        "HEAD:pkg/foo.test",
+    ] {
+        let output = run(&repo, &["show", hidden]);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{hidden}: {}",
+            stdout(&output)
+        );
+    }
+    for visible in [
+        "HEAD:src/Main.java",
+        "HEAD:src/main.cpp",
+        "HEAD:src/Program.cs",
+    ] {
+        assert_eq!(
+            run(&repo, &["show", visible]).status.code(),
+            Some(0),
+            "{visible}"
+        );
+    }
+}
+
+#[test]
+fn gitignore_negation_reincludes_builtin_suffixes() {
+    let repo = TestRepo::new();
+    assert_ok(&run(&repo, &["init"]));
+    repo.write("src/Main.java", b"class Main {}\n");
+    repo.write("libs/Foo.class", b"checked-in bytecode");
+    repo.write(".gitignore", b"!*.class\n");
+    assert_ok(&run(
+        &repo,
+        &["--filter-ignored", "commit", "-m", "keep class"],
+    ));
+    assert_eq!(
+        run(&repo, &["show", "HEAD:libs/Foo.class"]).status.code(),
+        Some(0)
+    );
+}
+
+#[test]
+fn filtered_commit_reports_hidden_paths_and_status_lists_reasons() {
+    let repo = TestRepo::new();
+    assert_ok(&run(&repo, &["init"]));
+    repo.write(".gitignore", b"*.log\n");
+    repo.write("src/main.rs", b"fn main() {}\n");
+    repo.write("bin/tool", b"tool");
+    repo.write("target/debug/app", b"bin");
+    repo.write("debug.log", b"log");
+
+    let output = run(&repo, &["--filter-ignored", "commit", "-m", "filtered"]);
+    assert_ok(&output);
+    let err = stderr(&output);
+    assert!(err.contains("filtered out 3 path(s)"), "{err}");
+    assert!(err.contains("bin/"), "{err}");
+    assert!(err.contains("target/"), "{err}");
+    assert!(err.contains("debug.log"), "{err}");
+    assert!(err.contains("status --filter-ignored --ignored"), "{err}");
+
+    let status = run(&repo, &["--filter-ignored", "status", "--ignored"]);
+    assert_ok(&status);
+    let text = stdout(&status);
+    assert!(text.contains("Filtered files:"), "{text}");
+    assert!(text.contains("bin/ (built-in default)"), "{text}");
+    assert!(text.contains("target/ (built-in default)"), "{text}");
+    assert!(text.contains("debug.log (.gitignore: *.log)"), "{text}");
+
+    let normal = run(&repo, &["commit", "-m", "normal"]);
+    assert_ok(&normal);
+    assert!(
+        !stderr(&normal).contains("filtered out"),
+        "{}",
+        stderr(&normal)
+    );
+}
+
+#[test]
 fn filter_flag_is_rejected_for_worktree_writing_commands() {
     let repo = TestRepo::new();
     assert_ok(&run(&repo, &["init"]));

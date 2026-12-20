@@ -65,6 +65,34 @@ fn selective_commit_leaves_other_changes() {
 }
 
 #[test]
+fn allow_large_files_config_is_honoured() {
+    let repo = TestRepo::new();
+    init(&repo);
+    assert!(
+        run(&repo, &["config", "core.max_file_size_mb", "1"])
+            .status
+            .success()
+    );
+    repo.write("big.bin", vec![0u8; 1024 * 1024 + 512 * 1024]);
+
+    let blocked = run(&repo, &["commit", "-m", "big"]);
+    assert_eq!(blocked.status.code(), Some(2));
+    assert!(
+        stderr(&blocked).contains("too large"),
+        "{}",
+        stderr(&blocked)
+    );
+
+    assert!(
+        run(&repo, &["config", "core.allow_large_files", "true"])
+            .status
+            .success()
+    );
+    let allowed = run(&repo, &["commit", "-m", "big"]);
+    assert!(allowed.status.success(), "stderr: {}", stderr(&allowed));
+}
+
+#[test]
 fn ignored_file_cannot_be_committed_explicitly() {
     let repo = TestRepo::new();
     init(&repo);

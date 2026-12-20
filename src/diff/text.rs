@@ -47,13 +47,16 @@ enum Tag {
     Insert(usize),
 }
 
+/// Number of leading bytes inspected by the Git-compatible binary heuristic.
+pub const BINARY_PROBE_BYTES: usize = 8000;
+
 /// Git's binary heuristic: a NUL byte in the first 8000 bytes.
 ///
 /// Text that is not valid UTF-8 is still text; the renderer converts it with
 /// `from_utf8_lossy`, so invalid sequences become U+FFFD instead of turning the
 /// whole file into an opaque `Binary files ... differ` line.
 pub fn is_binary(bytes: &[u8]) -> bool {
-    bytes.iter().take(8000).any(|byte| *byte == 0)
+    bytes.iter().take(BINARY_PROBE_BYTES).any(|byte| *byte == 0)
 }
 
 /// Render a unified diff with `context` lines around each hunk.

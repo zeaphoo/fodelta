@@ -119,6 +119,25 @@ fn compares_a_revision_with_the_worktree() {
 }
 
 #[test]
+fn large_binaries_are_classified_before_loading_content() {
+    let repo = TestRepo::new();
+    init(&repo);
+    let mut large = vec![b'a'; 64 * 1024];
+    large[10_000] = 0;
+    repo.write("large.bin", &large);
+    let set = run(&repo, &["config", "diff.max_inline_bytes", "1024"]);
+    assert!(set.status.success(), "stderr: {}", stderr(&set));
+    let output = run(&repo, &["diff"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    assert!(
+        text.contains("Binary files /dev/null and b/large.bin differ"),
+        "{text}"
+    );
+    assert!(!text.contains("aaaa"), "{text}");
+}
+
+#[test]
 fn binary_files_are_not_dumped() {
     let repo = TestRepo::new();
     init(&repo);

@@ -45,15 +45,31 @@ Only ignored files that were never committed are hidden and skipped.
 ## Strict filter for automated checkpoints
 
 `--filter-ignored` changes this one rule for callers that snapshot an agent's working tree: ignore
-rules also hide tracked paths, and common build/cache directories (`target/`, `node_modules/`,
-`dist/`, `build/`, `__pycache__/`, `.cache/`, `.pytest_cache/`, `.mypy_cache/`, `.next/`, `.turbo/`,
-`coverage/`, `vendor/`) and `.pyc`/`.DS_Store` files are skipped by default.
+rules also hide tracked paths, and common build/cache output is skipped by default, including:
 
-- A `.gitignore` rule wins over the defaults; `!target/` re-includes a default directory.
+- **JavaScript/TypeScript**: `node_modules/`, `.next/`, `dist/`, `.turbo/`, `.cache/`, `coverage/`
+- **Python**: `__pycache__/`, `.pytest_cache/`, `.mypy_cache/`, `*.pyc`
+- **Rust**: `target/`
+- **Java/Kotlin/Gradle/Maven**: `.gradle/`, `.kotlin/`, `out/`, `*.class`, `*.jar`, `*.war`
+- **C/C++**: `build/`, `.cmake/`, `.deps/`, `.libs/`, `cmake-build-*/`, `*.o`,
+  `*.obj`, `*.a`, `*.so`, `*.dylib`, `*.dSYM`, `*.gcda`, `*.gcno`, `*.gcov`, `*.lo`, `*.la`
+- **C#/.NET/Visual Studio**: `bin/`, `obj/`, `.vs/`, `TestResults/`, `artifacts/`, `*.dll`,
+  `*.exe`, `*.pdb`, `*.nupkg`
+- **Go**: `bin/`, `*.test`
+- **Shared**: `vendor/`, `.idea/`, `.DS_Store`
+
+These are defaults only, not unconditional ignores: a `.gitignore` negation such as `!*.class`
+re-includes a matching path, and paths under a default directory stay visible when Git tracks them.
+
+- A `.gitignore` rule wins over the defaults; `!target/` re-includes a default directory and
+  `!*.class` re-includes a default suffix.
 - If a Git worktree tracks a path under one of those defaults, the directory stays visible. An
   explicit `.gitignore` ignore rule still hides it.
 - Filtered paths are omitted from new snapshots and hidden from status/diff/log/show change lists,
   including when reading old revisions. Nothing is deleted from the worktree.
+- A filtered commit prints a summary of the skipped paths on stderr, and
+  `status --filter-ignored --ignored` lists every hidden path with its reason
+  (`.gitignore` rule or built-in default).
 
 ## Committing an ignored file
 

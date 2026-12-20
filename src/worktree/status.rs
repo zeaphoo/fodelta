@@ -6,7 +6,7 @@ use crate::Result;
 use crate::filter::Filter;
 use crate::history::head_tree;
 use crate::repo::Repository;
-use crate::worktree::scan;
+use crate::worktree::scan::{self, FilteredEntry};
 use crate::worktree::stat_cache::StatCache;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +22,7 @@ pub struct StatusReport {
     pub modified: Vec<Vec<u8>>,
     pub deleted: Vec<Vec<u8>>,
     pub ignored: Vec<Vec<u8>>,
+    pub filtered: Vec<FilteredEntry>,
     pub warnings: Vec<String>,
     pub unborn: bool,
 }
@@ -59,13 +60,14 @@ pub fn compute_status_with(
     }
     let unborn = repo.head_oid()?.is_none();
     let tracked: BTreeSet<Vec<u8>> = head.keys().cloned().collect();
-    let mut entries = scan::scan_with(&repo.root, &tracked, filter)?;
+    let (mut entries, filtered) = scan::scan_with_report(&repo.root, &tracked, filter)?;
     scan::reinterpret_symlink_fallback(&mut entries, &head, repo.config.core.symlinks);
     let cache = StatCache::load(&repo.fodelta.join("stat-cache"));
     let store = repo.store();
 
     let mut report = StatusReport {
         unborn,
+        filtered,
         ..StatusReport::default()
     };
     let mut seen = BTreeSet::new();
@@ -91,7 +93,7 @@ pub fn compute_status_with(
         .cloned()
         .collect();
 
-    if include_ignored {
+    if include_ignored && filter.is_none() {
         let all = scan::scan_all(&repo.root)?;
         for entry in all {
             if !seen.contains(&entry.path) && !head.contains_key(&entry.path) {

@@ -143,14 +143,7 @@ pub fn encode(kind: ObjectKind, payload: &[u8]) -> Vec<u8> {
     bytes
 }
 
-pub fn decode(bytes: &[u8]) -> Result<(ObjectKind, Vec<u8>)> {
-    let newline = bytes
-        .iter()
-        .position(|byte| *byte == b'\n')
-        .ok_or_else(|| FodeltaError::InvalidObject {
-            reason: "object header is missing a newline".to_string(),
-        })?;
-    let header = &bytes[..newline];
+pub fn parse_header(header: &[u8]) -> Result<(ObjectKind, usize)> {
     let separator = header
         .iter()
         .position(|byte| *byte == b' ')
@@ -171,6 +164,17 @@ pub fn decode(bytes: &[u8]) -> Result<(ObjectKind, Vec<u8>)> {
     let len: usize = len_text.parse().map_err(|_| FodeltaError::InvalidObject {
         reason: format!("object length is not a number: {len_text}"),
     })?;
+    Ok((kind, len))
+}
+
+pub fn decode(bytes: &[u8]) -> Result<(ObjectKind, Vec<u8>)> {
+    let newline = bytes
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .ok_or_else(|| FodeltaError::InvalidObject {
+            reason: "object header is missing a newline".to_string(),
+        })?;
+    let (kind, len) = parse_header(&bytes[..newline])?;
     let payload = &bytes[newline + 1..];
     if payload.len() != len {
         return Err(FodeltaError::InvalidObject {

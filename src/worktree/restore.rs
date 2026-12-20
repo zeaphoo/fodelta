@@ -7,7 +7,9 @@ use std::path::Path;
 use crate::diff::worktree_map;
 use crate::history::revparse::read_commit;
 use crate::history::tree_map::{TreeMap, flatten_tree, head_tree};
-use crate::odb::{MODE_FILE, MODE_SYMLINK, ObjectId};
+use crate::odb::{MODE_FILE, MODE_SYMLINK, ObjectId, ObjectStore};
+
+const SYMLINK_TARGET_LIMIT: u64 = 1024 * 1024;
 use crate::repo::Repository;
 use crate::util::atomic::{TempPath, write_atomic_with};
 use crate::util::path;
@@ -136,8 +138,17 @@ pub fn sync_worktree(
         if current.get(relative) == Some(info) {
             continue;
         }
-        let bytes = store.read_blob(info.oid)?;
-        write_entry(repo, relative, info.mode, &bytes)?;
+        if info.mode == MODE_SYMLINK {
+            let bytes = store
+                .read_blob_capped(info.oid, SYMLINK_TARGET_LIMIT)?
+                .ok_or_else(|| FodeltaError::ObjectTooLarge {
+                    oid: info.oid.to_hex(),
+                    limit: SYMLINK_TARGET_LIMIT,
+                })?;
+            write_entry(repo, relative, info.mode, &bytes)?;
+        } else {
+            write_streamed_entry(repo, &store, relative, info.mode, info.oid)?;
+        }
         restored += 1;
     }
 
@@ -175,6 +186,38 @@ pub fn clear_cache(repo: &Repository) -> Result<()> {
     let mut cache = StatCache::load(&cache_path);
     cache.clear();
     let _ = cache.save(&cache_path);
+    Ok(())
+}
+
+fn write_streamed_entry(
+    repo: &Repository,
+    store: &ObjectStore,
+    relative: &[u8],
+    mode: u32,
+    oid: ObjectId,
+) -> Result<()> {
+    let target = path::join(&repo.root, relative);
+    ensure_safe_parents(&repo.root, relative)?;
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    remove_existing(&target)?;
+    let parent = target.parent().ok_or_else(|| FodeltaError::PathEscapes {
+        path: target.clone(),
+    })?;
+    let temp = TempPath::new_in(parent)?;
+    {
+        let mut file = File::create(temp.path())?;
+        store.copy_blob_to(oid, &mut file)?;
+        if repo.config.core.fsync.fsync_refs() {
+            file.sync_all()?;
+        }
+    }
+    temp.persist(&target)?;
+    if repo.config.core.fsync.fsync_refs() {
+        crate::util::atomic::sync_dir(parent)?;
+    }
+    set_mode(&target, mode)?;
     Ok(())
 }
 

@@ -75,6 +75,11 @@ impl Config {
                 "core.max_file_size_mb must be between 1 and 1000000".to_string(),
             ));
         }
+        if self.core.max_object_size_mb == 0 || self.core.max_object_size_mb > 1_000_000 {
+            return Err(FodeltaError::Config(
+                "core.max_object_size_mb must be between 1 and 1000000".to_string(),
+            ));
+        }
         if self.core.prune_age_days == 0 {
             return Err(FodeltaError::Config(
                 "core.prune_age_days must be at least 1".to_string(),
@@ -111,14 +116,10 @@ impl Config {
         Ok(())
     }
 
-    /// Decompressed object ceiling. Files may be admitted up to
-    /// `max_file_size_mb`, so leave some headroom for the object header and
-    /// explicitly allowed large files.
+    /// Hard ceiling for reading or writing a single object. This is separate
+    /// from `max_file_size_mb`, which only gates newly written files.
     pub fn max_object_size_bytes(&self) -> u64 {
-        self.core
-            .max_file_size_mb
-            .saturating_mul(1024 * 1024)
-            .saturating_mul(2)
+        self.core.max_object_size_mb.saturating_mul(1024 * 1024)
     }
 
     pub const KEYS: &'static [&'static str] = &[
@@ -127,6 +128,7 @@ impl Config {
         "user.email",
         "core.compression",
         "core.max_file_size_mb",
+        "core.max_object_size_mb",
         "core.allow_large_files",
         "core.symlinks",
         "core.prune_age_days",
@@ -145,6 +147,7 @@ impl Config {
             "user.email" => self.user.email.clone(),
             "core.compression" => self.core.compression.to_string(),
             "core.max_file_size_mb" => self.core.max_file_size_mb.to_string(),
+            "core.max_object_size_mb" => self.core.max_object_size_mb.to_string(),
             "core.allow_large_files" => self.core.allow_large_files.to_string(),
             "core.symlinks" => self.core.symlinks.to_string(),
             "core.prune_age_days" => self.core.prune_age_days.to_string(),
@@ -173,6 +176,9 @@ impl Config {
             }
             "core.max_file_size_mb" => {
                 self.core.max_file_size_mb = parse_number(key, value)?;
+            }
+            "core.max_object_size_mb" => {
+                self.core.max_object_size_mb = parse_number(key, value)?;
             }
             "core.allow_large_files" => {
                 self.core.allow_large_files = parse_bool(key, value)?;
@@ -243,6 +249,7 @@ pub struct UserConfig {
 pub struct CoreConfig {
     pub compression: i32,
     pub max_file_size_mb: u64,
+    pub max_object_size_mb: u64,
     pub allow_large_files: bool,
     /// Check symbolic links out as real links; `false` writes the link target
     /// as a small plain file, exactly as Git's `core.symlinks=false` does.
@@ -264,6 +271,7 @@ impl Default for CoreConfig {
         Self {
             compression: 3,
             max_file_size_mb: 512,
+            max_object_size_mb: 2048,
             allow_large_files: false,
             symlinks: true,
             prune_age_days: 14,
@@ -400,6 +408,7 @@ color = "auto"
         let mut config = Config::default();
         assert!(config.set("core.compression", "99").is_err());
         assert!(config.set("core.max_file_size_mb", "0").is_err());
+        assert!(config.set("core.max_object_size_mb", "0").is_err());
         assert!(config.set("diff.algorithm", "magic").is_err());
         assert!(config.set("format_version", "2").is_err());
     }

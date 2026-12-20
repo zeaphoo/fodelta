@@ -15,7 +15,8 @@ fodelta [-C <DIR>] [--color auto|always|never] [--jobs N] [-q] [--filter-ignored
 - `--filter-ignored`：面向自动打点工具的严格快照视图。忽略规则对已跟踪路径同样生效，
   `target/`、`node_modules/`、`dist/`、`build/`、`__pycache__/`、`.cache/` 等常见构建/缓存产物
   默认跳过，除非 `.gitignore` 用 `!pattern` 显式取反或 Git 正在跟踪。影响 `status`、`commit`、
-  `diff`、`log --stat` 与 `show <rev>` 的提交 diff；`restore`、`rollback` 会拒绝该参数。不会修改
+  `diff`、`log --stat` 与 `show <rev>` 的提交 diff；`restore`、`rollback` 会拒绝该参数。过滤提交
+  会在 stderr 报告被跳过的路径，`status --filter-ignored --ignored` 会列出路径及原因。不会修改
   工作区。
 
 ## init
@@ -64,7 +65,10 @@ fodelta commit -m "empty" --allow-empty
 - 带路径：只提交指定文件或目录前缀下的变更；其他修改保留在工作区，不会被记录成任何排除状态。
 - 未跟踪且被忽略的文件即使显式指定也会被拒绝，需在 `.gitignore` 中加入 `!path`。
 - 提交信息不能为空。
-- 超过 `core.max_file_size_mb` 的文件需要 `--allow-large-files`。
+- 超过 `core.max_file_size_mb` 的文件需要 `--allow-large-files` 或
+  `core.allow_large_files = true`。该限制只针对新写入的内容；
+  已跟踪且未变化的大文件会复用已有对象，无需再次传该参数。`core.max_object_size_mb` 是读写
+  单个对象的独立安全上限。
 
 选择性提交会输出本次涉及的文件数和剩余未提交变更数。
 
@@ -112,7 +116,8 @@ fodelta diff --exit-code
 - `--stat`、`--name-status`、`--name-only` 互斥。
 - 文本输出 unified diff；二进制文件输出 `Binary files ... differ`。二进制判定与 git 一致：
   前 8000 字节含 NUL 即视为二进制。不是合法 UTF-8 的文本仍按文本比较，非法字节在输出中
-  替换为 U+FFFD，而不是整份文件退化成 `Binary files`。
+  替换为 U+FFFD，而不是整份文件退化成 `Binary files`。diff 会先探测对象头/大小和有限前缀，
+  大型二进制文件不会为了输出这一行而完整载入内存；重命名相似度检测也会跳过二进制或超限内容。
 - `-z`/`--null` 只与 `--name-only` 或 `--name-status` 搭配：记录之间用 NUL 分隔，路径按
   原始字节写出，不做引用或转义，因此换行、制表符、非 UTF-8 文件名也能被脚本无损解析。
   `--name-status -z` 的记录顺序为 `状态\0路径\0`，重命名是 `R<相似度>\0旧路径\0新路径\0`。
@@ -227,7 +232,7 @@ fodelta config user.name "Ada"     # 修改并保存
 ```
 
 常用键：`user.name`、`user.email`、`core.compression`、`core.max_file_size_mb`、
-`core.fsync`、`core.symlinks`、`diff.context`、`diff.algorithm`。
+`core.max_object_size_mb`、`core.fsync`、`core.symlinks`、`diff.context`、`diff.algorithm`。
 
 ### 符号链接与 core.symlinks
 

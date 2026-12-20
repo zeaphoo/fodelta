@@ -2,6 +2,15 @@
 
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
+
+const HEADER_LIMIT: usize = 128;
+
+#[derive(Debug, Clone)]
+pub struct ObjectPreview {
+    pub kind: ObjectKind,
+    pub payload_len: u64,
+    pub prefix: Vec<u8>,
+}
 use std::path::{Path, PathBuf};
 
 use crate::odb::object::{self, OID_LEN, ObjectId, ObjectKind};
@@ -67,43 +76,146 @@ impl ObjectStore {
         self.write(ObjectKind::Blob, payload)
     }
 
-    pub fn read(&self, oid: ObjectId) -> Result<(ObjectKind, Vec<u8>)> {
+    fn decoder_for(
+        &self,
+        oid: ObjectId,
+    ) -> Result<zstd::stream::read::Decoder<'static, BufReader<File>>> {
         let path = self.path_for(oid);
         if !path.is_file() {
             return Err(FodeltaError::ObjectNotFound { oid: oid.to_hex() });
         }
-
-        let compressed = fs::read(&path).map_err(|error| FodeltaError::CorruptObject {
+        let file = File::open(&path).map_err(|error| FodeltaError::CorruptObject {
             oid: oid.to_hex(),
-            reason: format!("cannot read object file: {error}"),
+            reason: format!("cannot open object file: {error}"),
         })?;
-        let decoder = zstd::stream::read::Decoder::new(compressed.as_slice()).map_err(|error| {
-            FodeltaError::CorruptObject {
-                oid: oid.to_hex(),
-                reason: format!("cannot start zstd decoder: {error}"),
+        zstd::stream::read::Decoder::new(file).map_err(|error| FodeltaError::CorruptObject {
+            oid: oid.to_hex(),
+            reason: format!("cannot start zstd decoder: {error}"),
+        })
+    }
+
+    fn read_header_bytes<R: Read>(&self, reader: &mut R, oid: ObjectId) -> Result<Vec<u8>> {
+        let mut header = Vec::new();
+        let mut byte = [0u8; 1];
+        loop {
+            let read = reader
+                .read(&mut byte)
+                .map_err(|error| FodeltaError::CorruptObject {
+                    oid: oid.to_hex(),
+                    reason: format!("cannot read object header: {error}"),
+                })?;
+            if read == 0 {
+                return Err(FodeltaError::CorruptObject {
+                    oid: oid.to_hex(),
+                    reason: "object data ended before header was complete".to_string(),
+                });
             }
-        })?;
-        let mut bytes = Vec::new();
-        decoder
-            .take(self.max_object_size + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|error| FodeltaError::CorruptObject {
+            header.push(byte[0]);
+            if byte[0] == b'\n' {
+                return Ok(header);
+            }
+            if header.len() > HEADER_LIMIT {
+                return Err(FodeltaError::CorruptObject {
+                    oid: oid.to_hex(),
+                    reason: "object header is too long".to_string(),
+                });
+            }
+        }
+    }
+
+    fn payload_length(&self, oid: ObjectId, header: &[u8]) -> Result<(ObjectKind, usize)> {
+        let header = &header[..header.len().saturating_sub(1)];
+        let (kind, len) =
+            object::parse_header(header).map_err(|error| FodeltaError::CorruptObject {
                 oid: oid.to_hex(),
-                reason: format!("cannot decompress object: {error}"),
+                reason: error.to_string(),
             })?;
-        if bytes.len() as u64 > self.max_object_size {
+        if len as u64 > self.max_object_size {
             return Err(FodeltaError::ObjectTooLarge {
                 oid: oid.to_hex(),
                 limit: self.max_object_size,
             });
         }
-        if object::hash(&bytes) != oid {
+        Ok((kind, len))
+    }
+
+    /// Read only the object header and a bounded payload prefix. Used to
+    /// classify a blob before deciding whether its full content is needed.
+    pub fn preview(&self, oid: ObjectId, prefix_limit: usize) -> Result<ObjectPreview> {
+        let mut decoder = self.decoder_for(oid)?;
+        let header = self.read_header_bytes(&mut decoder, oid)?;
+        let (kind, len) = self.payload_length(oid, &header)?;
+        let take = (prefix_limit as u64).min(len as u64) as usize;
+        let mut prefix = vec![0u8; take];
+        if take > 0 {
+            decoder
+                .read_exact(&mut prefix)
+                .map_err(|error| FodeltaError::CorruptObject {
+                    oid: oid.to_hex(),
+                    reason: format!("cannot read object data: {error}"),
+                })?;
+        }
+        Ok(ObjectPreview {
+            kind,
+            payload_len: len as u64,
+            prefix,
+        })
+    }
+
+    /// Read an object only if its payload fits in `limit`. Returns `Ok(None)`
+    /// when the object is larger than `limit`, without decompressing it.
+    pub fn read_capped(&self, oid: ObjectId, limit: u64) -> Result<Option<(ObjectKind, Vec<u8>)>> {
+        let mut decoder = self.decoder_for(oid)?;
+        let header = self.read_header_bytes(&mut decoder, oid)?;
+        let (kind, len) = self.payload_length(oid, &header)?;
+        if len as u64 > limit {
+            return Ok(None);
+        }
+        let mut payload = Vec::with_capacity(len.min(64 * 1024));
+        let mut remaining = len;
+        let mut chunk = [0u8; 64 * 1024];
+        while remaining > 0 {
+            let take = remaining.min(chunk.len());
+            decoder.read_exact(&mut chunk[..take]).map_err(|error| {
+                FodeltaError::CorruptObject {
+                    oid: oid.to_hex(),
+                    reason: format!("cannot decompress object: {error}"),
+                }
+            })?;
+            payload.extend_from_slice(&chunk[..take]);
+            remaining -= take;
+        }
+        let mut extra = [0u8; 1];
+        let trailing = decoder
+            .read(&mut extra)
+            .map_err(|error| FodeltaError::CorruptObject {
+                oid: oid.to_hex(),
+                reason: format!("cannot decompress object: {error}"),
+            })?;
+        if trailing != 0 {
+            return Err(FodeltaError::CorruptObject {
+                oid: oid.to_hex(),
+                reason: "object payload has trailing bytes".to_string(),
+            });
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&header);
+        hasher.update(&payload);
+        if ObjectId::from_bytes(*hasher.finalize().as_bytes()) != oid {
             return Err(FodeltaError::CorruptObject {
                 oid: oid.to_hex(),
                 reason: "content hash does not match object id".to_string(),
             });
         }
-        object::decode(&bytes)
+        Ok(Some((kind, payload)))
+    }
+
+    pub fn read(&self, oid: ObjectId) -> Result<(ObjectKind, Vec<u8>)> {
+        self.read_capped(oid, self.max_object_size)?
+            .ok_or_else(|| FodeltaError::ObjectTooLarge {
+                oid: oid.to_hex(),
+                limit: self.max_object_size,
+            })
     }
 
     /// Hash a file without writing an object. Used by `status` and `diff`.
@@ -133,6 +245,68 @@ impl ObjectStore {
             });
         }
         Ok(payload)
+    }
+
+    pub fn read_blob_capped(&self, oid: ObjectId, limit: u64) -> Result<Option<Vec<u8>>> {
+        let Some((kind, payload)) = self.read_capped(oid, limit)? else {
+            return Ok(None);
+        };
+        if kind != ObjectKind::Blob {
+            return Err(FodeltaError::CorruptObject {
+                oid: oid.to_hex(),
+                reason: format!("expected blob, found {}", kind.as_str()),
+            });
+        }
+        Ok(Some(payload))
+    }
+
+    /// Stream a blob's payload into `writer` without buffering the whole blob.
+    pub fn copy_blob_to<W: Write>(&self, oid: ObjectId, writer: &mut W) -> Result<u64> {
+        let mut decoder = self.decoder_for(oid)?;
+        let header = self.read_header_bytes(&mut decoder, oid)?;
+        let (kind, len) = self.payload_length(oid, &header)?;
+        if kind != ObjectKind::Blob {
+            return Err(FodeltaError::CorruptObject {
+                oid: oid.to_hex(),
+                reason: format!("expected blob, found {}", kind.as_str()),
+            });
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&header);
+        let mut remaining = len;
+        let mut buffer = [0u8; 64 * 1024];
+        while remaining > 0 {
+            let take = remaining.min(buffer.len());
+            decoder.read_exact(&mut buffer[..take]).map_err(|error| {
+                FodeltaError::CorruptObject {
+                    oid: oid.to_hex(),
+                    reason: format!("cannot decompress object: {error}"),
+                }
+            })?;
+            writer.write_all(&buffer[..take])?;
+            hasher.update(&buffer[..take]);
+            remaining -= take;
+        }
+        let mut extra = [0u8; 1];
+        let trailing = decoder
+            .read(&mut extra)
+            .map_err(|error| FodeltaError::CorruptObject {
+                oid: oid.to_hex(),
+                reason: format!("cannot decompress object: {error}"),
+            })?;
+        if trailing != 0 {
+            return Err(FodeltaError::CorruptObject {
+                oid: oid.to_hex(),
+                reason: "object payload has trailing bytes".to_string(),
+            });
+        }
+        if ObjectId::from_bytes(*hasher.finalize().as_bytes()) != oid {
+            return Err(FodeltaError::CorruptObject {
+                oid: oid.to_hex(),
+                reason: "content hash does not match object id".to_string(),
+            });
+        }
+        Ok(len as u64)
     }
 
     /// Hash and store a file without loading it fully into memory.
@@ -279,6 +453,23 @@ mod tests {
         fs::write(&source, &data).unwrap();
         let oid = store.write_file(&source).unwrap();
         assert_eq!(store.read_blob(oid).unwrap(), data);
+    }
+
+    #[test]
+    fn preview_and_capped_read_avoid_full_blob_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let data: Vec<u8> = (0..4096).map(|index| (index % 251) as u8).collect();
+        let oid = store.write_blob(&data).unwrap();
+
+        let preview = store.preview(oid, 16).unwrap();
+        assert_eq!(preview.kind, ObjectKind::Blob);
+        assert_eq!(preview.payload_len, data.len() as u64);
+        assert_eq!(preview.prefix, data[..16]);
+
+        assert!(store.read_capped(oid, 16).unwrap().is_none());
+        let (_, payload) = store.read_capped(oid, 4096).unwrap().unwrap();
+        assert_eq!(payload, data);
     }
 
     #[test]

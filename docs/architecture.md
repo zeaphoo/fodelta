@@ -62,7 +62,10 @@ Tree comparison merges by path. Deletions and additions first get exact rename d
 then line-similarity detection (default threshold 50). Text is rendered with `similar`
 (Myers/Patience/Histogram) as a Git-style unified diff: `diff --git`, `index`, `/dev/null`,
 `\ No newline at end of file`, and a one-line hunk omits `,1`. Binary detection follows Git: a NUL
-byte in the first 8000 bytes. Text that is not valid UTF-8 is still compared as lossy text.
+byte in the first 8000 bytes. Text that is not valid UTF-8 is still compared as lossy text. A
+bounded probe of the object header/size and leading bytes runs before content is loaded, so binary
+or oversized files are classified without reading the whole blob; `show <rev>:<path>` and restore
+stream content instead of buffering it.
 `-w`/`-b`/`--ignore-space-at-eol` normalize the comparison keys.
 
 ## Symlinks

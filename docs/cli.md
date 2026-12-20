@@ -17,7 +17,9 @@ fodelta [-C <DIR>] [--color auto|always|never] [--jobs N] [-q] [--filter-ignored
   tracked paths too, and common build/cache output (`target/`, `node_modules/`, `dist/`, `build/`,
   `__pycache__/`, `.cache/` and similar) is skipped unless `.gitignore` explicitly re-includes it
   with `!pattern` or Git tracks it. It affects `status`, `commit`, `diff`, `log --stat` and
-  `show <rev>` commit diffs; `restore` and `rollback` reject it. The worktree is never modified.
+  `show <rev>` commit diffs; `restore` and `rollback` reject it. Filtered commits report the
+  skipped paths on stderr, and `status --filter-ignored --ignored` lists them with reasons. The
+  worktree is never modified.
 
 ## init
 
@@ -69,7 +71,11 @@ fodelta commit -m "empty" --allow-empty
 - An ignored untracked file is refused even when named explicitly; add a `!path` rule to
   `.gitignore` to track it.
 - The message must not be empty.
-- Files above `core.max_file_size_mb` need `--allow-large-files`.
+- Files above `core.max_file_size_mb` need `--allow-large-files` or
+  `core.allow_large_files = true`. The limit applies to newly
+  written content; an unchanged tracked large file reuses its stored blob without needing the flag
+  again. `core.max_object_size_mb` is a separate safety ceiling for reading and writing any single
+  object.
 
 A selective commit reports how many files it touched and how many changes remain.
 
@@ -119,7 +125,10 @@ fodelta diff --exit-code
 - `--stat`, `--name-status` and `--name-only` are mutually exclusive.
 - Text is a unified diff; binary files print `Binary files ... differ`. Binary detection matches
   Git: a NUL byte in the first 8000 bytes. Text that is not valid UTF-8 is still compared as text,
-  with invalid bytes rendered as U+FFFD instead of the whole file becoming `Binary files`.
+  with invalid bytes rendered as U+FFFD instead of the whole file becoming `Binary files`. Diff
+  probes the object header/size and a bounded prefix before deciding, so large binary files are
+  never loaded in full just to print the binary notice; rename similarity detection also skips
+  binary or oversized content.
 - `-z`/`--null` only works with `--name-only` or `--name-status`: records are NUL-separated and
   paths are written as raw bytes, with no quoting or escaping, so newlines, tabs and non-UTF-8 names
   survive for scripts. `--name-status -z` emits `status\0path\0`; a rename is
@@ -245,8 +254,8 @@ fodelta config user.name           # read a key
 fodelta config user.name "Ada"     # set and save a key
 ```
 
-Common keys: `user.name`, `user.email`, `core.compression`, `core.max_file_size_mb`, `core.fsync`,
-`core.symlinks`, `diff.context`, `diff.algorithm`.
+Common keys: `user.name`, `user.email`, `core.compression`, `core.max_file_size_mb`,
+`core.max_object_size_mb`, `core.fsync`, `core.symlinks`, `diff.context`, `diff.algorithm`.
 
 ### Symlinks and core.symlinks
 

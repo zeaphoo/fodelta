@@ -4,15 +4,17 @@ pub mod render;
 pub mod text;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::Read;
 
-use crate::Result;
 use crate::filter::Filter;
 use crate::history::revparse::read_commit;
 use crate::history::tree_map::{TreeEntryInfo, TreeMap, flatten_tree, head_tree};
-use crate::odb::{Commit, MODE_SYMLINK, ObjectId};
+use crate::odb::{Commit, MODE_SYMLINK, ObjectId, ObjectKind};
 use crate::repo::Repository;
 use crate::util::path;
 use crate::worktree::{StatCache, scan};
+use crate::{FodeltaError, Result};
 
 pub use text::{DiffAlgorithm, LineStats};
 
@@ -62,10 +64,84 @@ pub struct DiffSide<'a> {
     pub kind: SideKind,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileProbe {
+    pub size: u64,
+    pub binary: bool,
+}
+
+impl FileProbe {
+    pub fn exceeds(&self, limit: usize) -> bool {
+        self.size > limit as u64
+    }
+}
+
 impl DiffSide<'_> {
-    pub fn read(&self, path: &[u8], info: &TreeEntryInfo) -> Result<Vec<u8>> {
+    /// Inspect size and the binary prefix without loading the whole content.
+    pub fn probe(
+        &self,
+        path: &[u8],
+        info: &TreeEntryInfo,
+        prefix_limit: usize,
+    ) -> Result<FileProbe> {
         match self.kind {
-            SideKind::Store => self.repo.store().read_blob(info.oid),
+            SideKind::Store => {
+                let preview = self.repo.store().preview(info.oid, prefix_limit)?;
+                if preview.kind != ObjectKind::Blob {
+                    return Err(FodeltaError::CorruptObject {
+                        oid: info.oid.to_hex(),
+                        reason: format!("expected blob, found {}", preview.kind.as_str()),
+                    });
+                }
+                Ok(FileProbe {
+                    size: preview.payload_len,
+                    binary: crate::diff::text::is_binary(&preview.prefix),
+                })
+            }
+            SideKind::Worktree => {
+                let absolute = path::join(&self.repo.root, path);
+                if info.mode == MODE_SYMLINK {
+                    let metadata = std::fs::symlink_metadata(&absolute)?;
+                    if metadata.file_type().is_symlink() {
+                        let target = scan::symlink_target_bytes(&absolute)?;
+                        let prefix = &target[..target.len().min(prefix_limit)];
+                        return Ok(FileProbe {
+                            size: target.len() as u64,
+                            binary: crate::diff::text::is_binary(prefix),
+                        });
+                    }
+                }
+                let metadata = std::fs::symlink_metadata(&absolute)?;
+                let size = metadata.len();
+                let mut file = File::open(&absolute)?;
+                let want = size.min(prefix_limit as u64) as usize;
+                let mut prefix = vec![0u8; want];
+                let mut filled = 0usize;
+                while filled < want {
+                    let read = file.read(&mut prefix[filled..])?;
+                    if read == 0 {
+                        break;
+                    }
+                    filled += read;
+                }
+                prefix.truncate(filled);
+                Ok(FileProbe {
+                    size,
+                    binary: crate::diff::text::is_binary(&prefix),
+                })
+            }
+        }
+    }
+
+    /// Read a blob or worktree file only if it fits in `limit` bytes.
+    pub fn read_capped(
+        &self,
+        path: &[u8],
+        info: &TreeEntryInfo,
+        limit: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        match self.kind {
+            SideKind::Store => self.repo.store().read_blob_capped(info.oid, limit as u64),
             SideKind::Worktree => {
                 let absolute = path::join(&self.repo.root, path);
                 if info.mode == MODE_SYMLINK {
@@ -74,12 +150,18 @@ impl DiffSide<'_> {
                     // falls back to a regular file that holds the target.
                     let metadata = std::fs::symlink_metadata(&absolute)?;
                     if metadata.file_type().is_symlink() {
-                        scan::symlink_target_bytes(&absolute)
-                    } else {
-                        Ok(std::fs::read(absolute)?)
+                        let target = scan::symlink_target_bytes(&absolute)?;
+                        return Ok((target.len() <= limit).then_some(target));
                     }
+                }
+                let file = File::open(&absolute)?;
+                let mut bytes = Vec::new();
+                file.take((limit as u64).saturating_add(1))
+                    .read_to_end(&mut bytes)?;
+                if bytes.len() > limit {
+                    Ok(None)
                 } else {
-                    Ok(std::fs::read(absolute)?)
+                    Ok(Some(bytes))
                 }
             }
         }
@@ -176,6 +258,8 @@ pub fn commit_sides<'a>(
 pub struct RenameOptions {
     pub enabled: bool,
     pub threshold: u8,
+    /// Content larger than this is not loaded for similarity detection.
+    pub max_content_bytes: usize,
 }
 
 impl Default for RenameOptions {
@@ -183,9 +267,12 @@ impl Default for RenameOptions {
         Self {
             enabled: true,
             threshold: 50,
+            max_content_bytes: 8 * 1024 * 1024,
         }
     }
 }
+
+const RENAME_BUDGET_BYTES: usize = 64 * 1024 * 1024;
 
 pub fn diff_trees(before: &TreeMap, after: &TreeMap) -> Vec<FileChange> {
     diff_trees_with(before, after, true)
@@ -269,31 +356,54 @@ pub fn detect_renames(
         return Ok(());
     }
 
+    let max_content = options.max_content_bytes;
+    let mut budget = RENAME_BUDGET_BYTES;
+    let probe_limit = crate::diff::text::BINARY_PROBE_BYTES;
     let mut deleted_bytes: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
     for &index in &deleted {
         let change = &changes[index];
         let info = change.old.expect("deleted change has an old side");
-        deleted_bytes.insert(index, left.read(&change.path, &info)?);
+        let probe = left.probe(&change.path, &info, probe_limit)?;
+        if probe.binary || probe.exceeds(max_content) || probe.size > budget as u64 {
+            continue;
+        }
+        let Some(bytes) = left.read_capped(&change.path, &info, max_content)? else {
+            continue;
+        };
+        budget = budget.saturating_sub(bytes.len());
+        deleted_bytes.insert(index, bytes);
     }
     let mut added_bytes: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
     for &index in &added {
         let change = &changes[index];
         let info = change.new.expect("added change has a new side");
-        added_bytes.insert(index, right.read(&change.path, &info)?);
+        let probe = right.probe(&change.path, &info, probe_limit)?;
+        if probe.binary || probe.exceeds(max_content) || probe.size > budget as u64 {
+            continue;
+        }
+        let Some(bytes) = right.read_capped(&change.path, &info, max_content)? else {
+            continue;
+        };
+        budget = budget.saturating_sub(bytes.len());
+        added_bytes.insert(index, bytes);
     }
 
     let mut used_added = BTreeSet::new();
     let mut used_deleted = BTreeSet::new();
     let mut renames = Vec::new();
     for &add_index in &added {
+        let Some(added_content) = added_bytes.get(&add_index) else {
+            continue;
+        };
         let mut best: Option<(u8, usize)> = None;
         for &del_index in &deleted {
             if used_deleted.contains(&del_index) {
                 continue;
             }
-            let Some(score) =
-                crate::diff::text::similarity(&deleted_bytes[&del_index], &added_bytes[&add_index])
-            else {
+            let Some(deleted_content) = deleted_bytes.get(&del_index) else {
+                continue;
+            };
+            let Some(score) = crate::diff::text::similarity(deleted_content, added_content) else {
                 continue;
             };
             if score < options.threshold {

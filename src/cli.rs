@@ -414,6 +414,7 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode> {
             allow_empty,
             allow_large_files,
             filter_ignored,
+            quiet,
             &paths,
         ),
         Command::Log {
@@ -726,6 +727,7 @@ fn cmd_diff(
     let renames = RenameOptions {
         enabled: !no_renames,
         threshold: rename_threshold.unwrap_or(50),
+        max_content_bytes: repo.config.diff.max_inline_bytes as usize,
     };
     let mut changes = diff_trees_with(&left.map, &right.map, renames.enabled);
     detect_renames(&left, &right, &mut changes, renames)?;
@@ -1190,10 +1192,10 @@ fn cmd_show(start: &std::path::Path, spec: &str, filter_ignored: bool) -> Result
     let repo = Repository::open(start)?;
     let view_filter = filter_ignored.then(|| Filter::new(&repo.root));
     match show(&repo, spec)? {
-        ShowOutput::Blob(bytes) => {
+        ShowOutput::Blob(oid) => {
             use std::io::Write;
             let mut stdout = std::io::stdout().lock();
-            stdout.write_all(&bytes)?;
+            repo.store().copy_blob_to(oid, &mut stdout)?;
             stdout.flush()?;
         }
         ShowOutput::Commit(view) => {
@@ -1250,9 +1252,11 @@ fn cmd_commit(
     allow_empty: bool,
     allow_large_files: bool,
     filter_ignored: bool,
+    quiet: bool,
     paths: &[PathBuf],
 ) -> Result<ExitCode> {
     let repo = Repository::open(start)?;
+    let allow_large_files = allow_large_files || repo.config.core.allow_large_files;
     let specs = resolve_specs(&repo, start, paths)?;
     let outcome = create_commit(
         &repo,
@@ -1272,6 +1276,31 @@ fn cmd_commit(
     }
     if outcome.remaining > 0 {
         println!(" {} change(s) remain uncommitted", outcome.remaining);
+    }
+    if !quiet && filter_ignored && !outcome.filtered.is_empty() {
+        let total = outcome.filtered.len();
+        let sample: Vec<String> = outcome
+            .filtered
+            .iter()
+            .take(5)
+            .map(|entry| {
+                let mut shown = path::display(&entry.path);
+                if entry.is_dir {
+                    shown.push('/');
+                }
+                shown
+            })
+            .collect();
+        let more = if total > sample.len() {
+            format!(" ... ({} more)", total - sample.len())
+        } else {
+            String::new()
+        };
+        eprintln!(
+            "fodelta: filtered out {total} path(s): {}{more}",
+            sample.join(", ")
+        );
+        eprintln!("fodelta: run 'fodelta status --filter-ignored --ignored' to list them");
     }
     Ok(ExitCode::Success)
 }
@@ -1343,6 +1372,18 @@ fn cmd_status(
         println!("Ignored files:");
         for entry in &report.ignored {
             println!("  {}", path::display(entry));
+        }
+    }
+
+    if filter_ignored && include_ignored && !report.filtered.is_empty() {
+        println!();
+        println!("Filtered files:");
+        for entry in &report.filtered {
+            let mut shown = path::display(&entry.path);
+            if entry.is_dir {
+                shown.push('/');
+            }
+            println!("  {shown} ({})", entry.reason.describe());
         }
     }
 

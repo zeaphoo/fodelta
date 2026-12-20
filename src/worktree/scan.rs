@@ -4,11 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 use ignore::WalkBuilder;
 
-use crate::filter::Filter;
+use crate::filter::{Filter, FilterReason};
 use crate::history::tree_map::TreeMap;
 use crate::odb::{MODE_SYMLINK, ObjectId, ObjectStore};
 use crate::repo::discover::DOT_DIR;
@@ -20,6 +21,13 @@ use crate::{FodeltaError, Result};
 pub enum EntryKind {
     File,
     Symlink,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilteredEntry {
+    pub path: Vec<u8>,
+    pub is_dir: bool,
+    pub reason: FilterReason,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,8 +100,18 @@ pub fn scan_with(
     tracked: &BTreeSet<Vec<u8>>,
     filter: Option<&Filter>,
 ) -> Result<Vec<WorktreeEntry>> {
+    Ok(scan_with_report(root, tracked, filter)?.0)
+}
+
+/// Scan the working tree and collect the top-most paths hidden by `filter`.
+pub fn scan_with_report(
+    root: &Path,
+    tracked: &BTreeSet<Vec<u8>>,
+    filter: Option<&Filter>,
+) -> Result<(Vec<WorktreeEntry>, Vec<FilteredEntry>)> {
+    let report = filter.map(|_| Arc::new(Mutex::new(Vec::new())));
     let mut entries: BTreeMap<Vec<u8>, WorktreeEntry> = BTreeMap::new();
-    for entry in walk(root, true, filter)? {
+    for entry in walk(root, true, filter, report.clone())? {
         entries.insert(entry.path.clone(), entry);
     }
     if filter.is_none() {
@@ -120,30 +138,45 @@ pub fn scan_with(
             }
         }
     }
-    Ok(entries.into_values().collect())
+    let filtered = match report {
+        Some(report) => {
+            let mut filtered = report
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            filtered.sort_by(|a, b| a.path.cmp(&b.path));
+            filtered
+        }
+        None => Vec::new(),
+    };
+    Ok((entries.into_values().collect(), filtered))
 }
 
 /// Scan every supported file, including ignored ones. Used by `status
 /// --ignored`.
 pub fn scan_all(root: &Path) -> Result<Vec<WorktreeEntry>> {
-    walk(root, false, None)
+    walk(root, false, None, None)
 }
 
 fn walk(
     root: &Path,
     respect_gitignore: bool,
     filter: Option<&Filter>,
+    report: Option<Arc<Mutex<Vec<FilteredEntry>>>>,
 ) -> Result<Vec<WorktreeEntry>> {
     let owned_root = root.to_path_buf();
     let owned_filter = filter.cloned();
-    let filter_error: std::sync::Arc<std::sync::Mutex<Option<FodeltaError>>> =
-        std::sync::Arc::new(std::sync::Mutex::new(None));
-    let filter_error_for_walk = std::sync::Arc::clone(&filter_error);
+    let owned_report = report;
+    let filter_mode = owned_filter.is_some();
+    let filter_error: Arc<Mutex<Option<FodeltaError>>> = Arc::new(Mutex::new(None));
+    let filter_error_for_walk = Arc::clone(&filter_error);
     let mut builder = WalkBuilder::new(root);
     builder
         .hidden(false)
         .ignore(false)
-        .git_ignore(respect_gitignore)
+        // In filtered mode the callback evaluates `.gitignore` itself so it can
+        // report which paths were hidden. Otherwise the ignore crate walks.
+        .git_ignore(respect_gitignore && !filter_mode)
         .git_global(false)
         .git_exclude(false)
         .parents(false)
@@ -167,9 +200,23 @@ fn walk(
             {
                 let relative = path::path_to_bytes(relative);
                 let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
-                match filter.hides_builtin(&relative, is_dir) {
-                    Ok(true) => return false,
-                    Ok(false) => {}
+                match filter.classify(&relative, is_dir) {
+                    Ok(Some(reason)) => {
+                        if reason != FilterReason::RepositoryInternal
+                            && let Some(report) = owned_report.as_ref()
+                        {
+                            report
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .push(FilteredEntry {
+                                    path: relative,
+                                    is_dir,
+                                    reason,
+                                });
+                        }
+                        return false;
+                    }
+                    Ok(None) => {}
                     Err(error) => {
                         *filter_error_for_walk
                             .lock()

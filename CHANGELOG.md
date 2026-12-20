@@ -1,5 +1,51 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Filtered commits now print a summary of skipped paths, and `status --filter-ignored --ignored`
+  lists each hidden path with its reason, so aggressive default filters never hide files silently.
+- `core.max_object_size_mb` sets an independent safety ceiling for reading and writing a single
+  object, separate from the commit admission limit.
+
+### Changed
+
+- `--filter-ignored` now recognizes common build and cache output from more ecosystems, including
+  Java/Kotlin/Gradle, C/C++/CMake (such as `cmake-build-*` directories), C#/.NET, and Go, in
+  addition to `.pyc` files. Default suffix rules now honour `.gitignore` negations just like default
+  directories do.
+- Diffing, rename detection, `show <rev>:<path>` and restore now probe object size and prefixes and
+  stream content with bounded buffers, so large binary files are classified without being loaded
+  into memory. Unchanged tracked files above `core.max_file_size_mb` no longer need
+  `--allow-large-files` again on later commits.
+
+### Fixed
+
+- `core.allow_large_files = true` now actually permits large files during commit, combined with
+  `--allow-large-files` instead of being ignored.
+
+### 中文
+
+**新增**
+
+- 使用过滤功能提交时会输出被跳过路径的摘要；`status --filter-ignored --ignored` 会逐项列出
+  被隐藏路径及原因，默认过滤不再静默隐藏文件。
+- 新增 `core.max_object_size_mb`，为单个对象的读写提供独立于提交准入限制的安全上限。
+
+**变更**
+
+- `--filter-ignored` 现在识别更多生态的常见构建与缓存产物，包括 Java/Kotlin/Gradle、
+  C/C++/CMake（如 `cmake-build-*` 目录）、C#/.NET 和 Go，以及 `.pyc` 等文件后缀；默认后缀规则
+  现在与默认目录一样遵守 `.gitignore` 的取反规则。
+- diff、重命名检测、`show <rev>:<path>` 与恢复改为先探测对象大小和前缀、再按上限流式读取，
+  大型二进制文件无需完整载入内存即可判定；已跟踪且未变化的大文件后续提交不再需要再次指定
+  `--allow-large-files`。
+
+**修复**
+
+- `core.allow_large_files = true` 现在会与 `--allow-large-files` 一起生效，不再被忽略。
+
 ## [0.4.0] - 2026-12-15
 
 ### Added

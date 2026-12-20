@@ -58,7 +58,7 @@
 树级比较按路径归并；删除+新增先做精确重命名（R100），再按行相似度（默认阈值 50）做近似重命名。文本使用
 `similar`（Myers/Patience/Histogram）生成 Git 风格 unified diff：`diff --git`、`index`、
 `/dev/null`、`\ No newline at end of file`、单行 hunk 省略 `,1`。二进制按 git 的启发式判定：
-前 8000 字节含 NUL；不是合法 UTF-8 的文本仍按 lossy 文本比较，只输出提示；`-w`/`-b`/`--ignore-space-at-eol` 通过规范化比较键实现空白忽略。
+前 8000 字节含 NUL；不是合法 UTF-8 的文本仍按 lossy 文本比较，只输出提示；`-w`/`-b`/`--ignore-space-at-eol` 通过规范化比较键实现空白忽略。加载内容前会先探测对象头/大小与有限前缀，因此二进制或超限文件无需完整读取即可判定；`show <rev>:<path>` 与恢复也改为流式处理而不是整块缓存。
 
 ## 符号链接
 

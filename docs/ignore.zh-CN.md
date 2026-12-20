@@ -43,15 +43,30 @@ fodelta status          # build.log 仍然被跟踪
 ## 自动打点的严格过滤
 
 `--filter-ignored` 为自动记录 Agent 工作区的调用方改变这一点：忽略规则对已跟踪路径同样生效，
-并默认跳过常见构建/缓存目录（`target/`、`node_modules/`、`dist/`、`build/`、`__pycache__/`、
-`.cache/`、`.pytest_cache/`、`.mypy_cache/`、`.next/`、`.turbo/`、`coverage/`、`vendor/`）以及
-`.pyc`、`.DS_Store` 文件。
+并默认跳过常见构建/缓存产物，包括：
 
-- `.gitignore` 规则优先于内置默认值；`!target/` 可重新纳入默认排除的目录。
+- **JavaScript/TypeScript**：`node_modules/`、`.next/`、`dist/`、`.turbo/`、`.cache/`、`coverage/`
+- **Python**：`__pycache__/`、`.pytest_cache/`、`.mypy_cache/`、`*.pyc`
+- **Rust**：`target/`
+- **Java/Kotlin/Gradle/Maven**：`.gradle/`、`.kotlin/`、`out/`、`*.class`、`*.jar`、`*.war`
+- **C/C++**：`build/`、`.cmake/`、`.deps/`、`.libs/`、`cmake-build-*/`、`*.o`、`*.obj`、`*.a`、
+  `*.so`、`*.dylib`、`*.dSYM`、`*.gcda`、`*.gcno`、`*.gcov`、`*.lo`、`*.la`
+- **C#/.NET/Visual Studio**：`bin/`、`obj/`、`.vs/`、`TestResults/`、`artifacts/`、`*.dll`、
+  `*.exe`、`*.pdb`、`*.nupkg`
+- **Go**：`bin/`、`*.test`
+- **通用**：`vendor/`、`.idea/`、`.DS_Store`
+
+这些只是默认值而非无条件忽略：`.gitignore` 中的取反规则（如 `!*.class`）会重新纳入对应路径，
+被 Git 跟踪的默认目录下的文件也会保留可见。
+
+- `.gitignore` 规则优先于内置默认值；`!target/` 可重新纳入默认排除的目录，`!*.class` 可重新
+  纳入默认排除的后缀。
 - 如果 Git 工作区在这些默认目录下跟踪了文件，该目录会保留可见；显式写在 `.gitignore` 中的忽略
   规则仍然优先将其隐藏。
 - 被过滤的路径不会进入新快照，也会从 status/diff/log/show 的变更列表中隐藏，包括读取旧版本时。
   不会删除工作区中的任何文件。
+- 使用过滤功能提交时会在 stderr 输出被跳过路径的摘要；
+  `status --filter-ignored --ignored` 会逐项列出所有被隐藏路径及原因（`.gitignore` 规则或内置默认）。
 
 ## 提交被忽略的文件
 

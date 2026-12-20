@@ -22,25 +22,71 @@ use crate::util::path;
 use crate::{FodeltaError, Result};
 
 const DEFAULT_HIDDEN_NAMES: &[&str] = &[
+    // JavaScript / TypeScript
     "node_modules",
     ".next",
     "dist",
-    "build",
-    "__pycache__",
     ".turbo",
     ".cache",
     "coverage",
+    // Python
+    "__pycache__",
     ".pytest_cache",
     ".mypy_cache",
+    // Rust / Cargo
     "target",
+    // Java / Kotlin / Gradle / Maven
+    ".gradle",
+    ".kotlin",
+    "out",
+    // C / C++
+    "build",
+    ".cmake",
+    ".deps",
+    ".libs",
+    // C# / .NET / Visual Studio
+    "bin",
+    "obj",
+    ".vs",
+    "TestResults",
+    "artifacts",
+    // Shared dependencies and editor metadata
     "vendor",
+    ".idea",
     ".DS_Store",
 ];
-const DEFAULT_HIDDEN_SUFFIXES: &[&str] = &[".pyc"];
+const DEFAULT_HIDDEN_PREFIXES: &[&str] = &["cmake-build-"];
+const DEFAULT_HIDDEN_SUFFIXES: &[&str] = &[
+    ".pyc", ".class", ".jar", ".war", ".o", ".obj", ".a", ".so", ".dylib", ".dll", ".exe", ".pdb",
+    ".dSYM", ".gcda", ".gcno", ".gcov", ".lo", ".la", ".nupkg", ".test",
+];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilterReason {
+    /// Always excluded internal repository directories (`.fodelta/`, `.git/`,
+    /// nested repositories).
+    RepositoryInternal,
+    /// Matched a `.gitignore` rule.
+    IgnoreRule { source: PathBuf, pattern: String },
+    /// Matched one of the built-in build/cache defaults.
+    BuiltinDefault,
+}
+
+impl FilterReason {
+    pub fn describe(&self) -> String {
+        match self {
+            Self::RepositoryInternal => "repository directory".to_string(),
+            Self::IgnoreRule { source, pattern } => {
+                format!("{}: {pattern}", source.display())
+            }
+            Self::BuiltinDefault => "built-in default".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum GitIgnoreDecision {
-    Ignore,
+    Ignore { source: PathBuf, pattern: String },
     Whitelist,
     None,
 }
@@ -65,25 +111,26 @@ impl Filter {
     /// Whether a path is hidden from the filtered view, applying `.gitignore`
     /// to tracked paths too and then the built-in build/cache defaults.
     pub fn is_filtered(&self, relative: &[u8], is_dir: bool) -> Result<bool> {
+        Ok(self.classify(relative, is_dir)?.is_some())
+    }
+
+    /// Return why a path is hidden from the filtered view, if it is hidden.
+    pub fn classify(&self, relative: &[u8], is_dir: bool) -> Result<Option<FilterReason>> {
         if relative.is_empty() {
-            return Ok(false);
+            return Ok(None);
         }
         if crate::ignore::builtin_reason(&self.root, relative).is_some() {
-            return Ok(true);
+            return Ok(Some(FilterReason::RepositoryInternal));
         }
-        if self.gitignore_decision(relative, is_dir)? == GitIgnoreDecision::Ignore {
-            return Ok(true);
+        if let GitIgnoreDecision::Ignore { source, pattern } =
+            self.gitignore_decision(relative, is_dir)?
+        {
+            return Ok(Some(FilterReason::IgnoreRule { source, pattern }));
         }
         self.default_filtered(relative, is_dir)
     }
 
-    /// Whether the built-in defaults hide this path. Used by the walker, which
-    /// already applies `.gitignore` itself through `ignore::WalkBuilder`.
-    pub fn hides_builtin(&self, relative: &[u8], is_dir: bool) -> Result<bool> {
-        self.default_filtered(relative, is_dir)
-    }
-
-    fn default_filtered(&self, relative: &[u8], is_dir: bool) -> Result<bool> {
+    fn default_filtered(&self, relative: &[u8], is_dir: bool) -> Result<Option<FilterReason>> {
         let components: Vec<&[u8]> = relative.split(|byte| *byte == b'/').collect();
         let last = components.len().saturating_sub(1);
         let mut prefix = Vec::new();
@@ -94,7 +141,12 @@ impl Filter {
             prefix.extend_from_slice(component);
             let name = std::str::from_utf8(component).unwrap_or("");
             let is_last = index == last;
-            let matches_name = DEFAULT_HIDDEN_NAMES.contains(&name);
+            let candidate_is_dir = !is_last || is_dir;
+            let matches_name = DEFAULT_HIDDEN_NAMES.contains(&name)
+                || (candidate_is_dir
+                    && DEFAULT_HIDDEN_PREFIXES
+                        .iter()
+                        .any(|prefix| name.starts_with(prefix)));
             let matches_suffix = is_last
                 && DEFAULT_HIDDEN_SUFFIXES
                     .iter()
@@ -102,15 +154,10 @@ impl Filter {
             if !matches_name && !matches_suffix {
                 continue;
             }
-            let candidate_is_dir = !is_last || is_dir;
-            if matches_suffix && !candidate_is_dir {
-                if !self.git_tracked.contains(&prefix) {
-                    return Ok(true);
-                }
-                continue;
-            }
             match self.gitignore_decision(&prefix, candidate_is_dir)? {
-                GitIgnoreDecision::Ignore => return Ok(true),
+                GitIgnoreDecision::Ignore { source, pattern } => {
+                    return Ok(Some(FilterReason::IgnoreRule { source, pattern }));
+                }
                 GitIgnoreDecision::Whitelist => continue,
                 GitIgnoreDecision::None => {}
             }
@@ -120,10 +167,10 @@ impl Filter {
                 self.git_tracked.contains(&prefix)
             };
             if !exempt {
-                return Ok(true);
+                return Ok(Some(FilterReason::BuiltinDefault));
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     fn git_tracks_under(&self, prefix: &[u8]) -> bool {
@@ -187,17 +234,24 @@ impl Filter {
                 })?;
                 cache.insert(directory.clone(), Some(matcher));
             }
+            let source = ignore_file
+                .strip_prefix(&self.root)
+                .unwrap_or(&ignore_file)
+                .to_path_buf();
             let decision = match cache.get(directory).and_then(Option::as_ref) {
                 Some(matcher) => match matcher
                     .matched_path_or_any_parents(path::bytes_to_path(relative_to_base), is_dir)
                 {
-                    Match::Ignore(_) => GitIgnoreDecision::Ignore,
+                    Match::Ignore(glob) => GitIgnoreDecision::Ignore {
+                        source,
+                        pattern: glob.original().to_string(),
+                    },
                     Match::Whitelist(_) => GitIgnoreDecision::Whitelist,
                     Match::None => GitIgnoreDecision::None,
                 },
                 None => GitIgnoreDecision::None,
             };
-            if decision != GitIgnoreDecision::None {
+            if !matches!(decision, GitIgnoreDecision::None) {
                 return Ok(decision);
             }
         }

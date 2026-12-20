@@ -15,7 +15,8 @@ pub struct CommitView {
 #[derive(Debug, Clone)]
 pub enum ShowOutput {
     Commit(CommitView),
-    Blob(Vec<u8>),
+    /// Blob object id; callers stream it instead of buffering the content.
+    Blob(ObjectId),
 }
 
 pub fn show(repo: &Repository, spec: &str) -> Result<ShowOutput> {
@@ -43,7 +44,7 @@ pub fn show(repo: &Repository, spec: &str) -> Result<ShowOutput> {
             });
         }
         let info = tree.get(&relative).expect("checked above");
-        return Ok(ShowOutput::Blob(store.read_blob(info.oid)?));
+        return Ok(ShowOutput::Blob(info.oid));
     }
 
     Ok(ShowOutput::Commit(CommitView { oid, commit }))

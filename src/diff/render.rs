@@ -150,15 +150,6 @@ pub fn render(
         });
     }
 
-    let old = match old_info {
-        Some(info) => left.read(old_path, &info)?,
-        None => Vec::new(),
-    };
-    let new = match new_info {
-        Some(info) => right.read(&change.path, &info)?,
-        None => Vec::new(),
-    };
-
     let old_label = if old_info.is_some() {
         format!("a/{old_display}")
     } else {
@@ -170,20 +161,39 @@ pub fn render(
         "/dev/null".to_string()
     };
 
-    if text::is_binary(&old)
-        || text::is_binary(&new)
-        || old.len() > options.max_inline_bytes
-        || new.len() > options.max_inline_bytes
-    {
-        out.push_str(&format!(
-            "Binary files {old_label} and {new_label} differ\n"
-        ));
-        return Ok(Rendered {
-            text: out,
-            stats: None,
-            binary: true,
-        });
+    let probe_limit = text::BINARY_PROBE_BYTES;
+    let old_binary = match old_info {
+        Some(info) => {
+            let probe = left.probe(old_path, &info, probe_limit)?;
+            probe.binary || probe.exceeds(options.max_inline_bytes)
+        }
+        None => false,
+    };
+    let new_binary = match new_info {
+        Some(info) => {
+            let probe = right.probe(&change.path, &info, probe_limit)?;
+            probe.binary || probe.exceeds(options.max_inline_bytes)
+        }
+        None => false,
+    };
+    if old_binary || new_binary {
+        return Ok(binary_rendered(out, &old_label, &new_label));
     }
+
+    let old = match old_info {
+        Some(info) => match left.read_capped(old_path, &info, options.max_inline_bytes)? {
+            Some(bytes) => bytes,
+            None => return Ok(binary_rendered(out, &old_label, &new_label)),
+        },
+        None => Vec::new(),
+    };
+    let new = match new_info {
+        Some(info) => match right.read_capped(&change.path, &info, options.max_inline_bytes)? {
+            Some(bytes) => bytes,
+            None => return Ok(binary_rendered(out, &old_label, &new_label)),
+        },
+        None => Vec::new(),
+    };
 
     let (body, stats) = text::render_unified(
         &old_label,
@@ -213,6 +223,17 @@ pub fn render(
         stats: Some(stats),
         binary: false,
     })
+}
+
+fn binary_rendered(mut out: String, old_label: &str, new_label: &str) -> Rendered {
+    out.push_str(&format!(
+        "Binary files {old_label} and {new_label} differ\n"
+    ));
+    Rendered {
+        text: out,
+        stats: None,
+        binary: true,
+    }
 }
 
 #[cfg(test)]
