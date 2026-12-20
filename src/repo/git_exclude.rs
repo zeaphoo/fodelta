@@ -215,9 +215,7 @@ mod tests {
         .unwrap();
 
         let path = local_exclude_path(&checkout).expect("exclude path");
-        let expected = fs::canonicalize(&main)
-            .unwrap()
-            .join("info/exclude");
+        let expected = fs::canonicalize(&main).unwrap().join("info/exclude");
         assert_eq!(path, expected);
     }
 
