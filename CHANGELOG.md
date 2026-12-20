@@ -28,6 +28,9 @@
 
 - `core.allow_large_files = true` now actually permits large files during commit, combined with
   `--allow-large-files` instead of being ignored.
+- File hashing and object writing now verify metadata before and after streaming and retry
+  transient changes, so concurrent edits cannot create malformed objects or bypass the admission
+  size limit; persistently changing files fail with a clear error.
 
 ### 中文
 
@@ -52,6 +55,8 @@
 **修复**
 
 - `core.allow_large_files = true` 现在会与 `--allow-large-files` 一起生效，不再被忽略。
+- 文件哈希与对象写入现在会在流式读取前后校验元数据并对瞬时变化重试，避免并发修改产生
+  畸形对象或绕过提交大小限制；持续变化的文件会以明确错误失败。
 
 ## [0.4.0] - 2026-12-15
 

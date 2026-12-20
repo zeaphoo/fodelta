@@ -250,7 +250,8 @@ fn resolve_entry(
         {
             return Ok(Some(oid));
         }
-        return store.write_file(&entry.absolute(&repo.root)).map(Some);
+        return store
+            .write_file_limited(&entry.absolute(&repo.root), (!allow_large).then_some(limit));
     }
     match entry.kind {
         EntryKind::Symlink => {
@@ -276,10 +277,7 @@ fn resolve_entry(
                     return Ok(Some(oid));
                 }
             }
-            if entry.stat.size > limit && !allow_large {
-                return Ok(None);
-            }
-            store.write_file(&entry.absolute(&repo.root)).map(Some)
+            store.write_file_limited(&entry.absolute(&repo.root), (!allow_large).then_some(limit))
         }
     }
 }
@@ -550,6 +548,30 @@ mod tests {
         let head = head_tree(&repo).unwrap();
         assert_eq!(head.get(b"big.bin".as_slice()).unwrap().oid, old_oid);
         assert!(head.contains_key(b"small.txt".as_slice()));
+    }
+
+    #[test]
+    fn fresh_file_size_is_rechecked_before_writing() {
+        let (_dir, repo) = repo();
+        let mut config = repo.config.clone();
+        config.core.max_file_size_mb = 1;
+        config.save(&repo.config_path()).unwrap();
+        let repo = Repository::open(&repo.root).unwrap();
+        write(&repo, "big.bin", &vec![0u8; 1024 * 1024 + 512 * 1024]);
+
+        let head = head_tree(&repo).unwrap();
+        let tracked: BTreeSet<Vec<u8>> = head.keys().cloned().collect();
+        let mut entries = scan::scan_with(&repo.root, &tracked, None).unwrap();
+        let entry = entries
+            .iter_mut()
+            .find(|entry| entry.path == b"big.bin")
+            .unwrap();
+        entry.stat.size = 10; // stale scan metadata pretending the file is small
+        let store = repo.store();
+        let cache = StatCache::load(&repo.fodelta.join("stat-cache"));
+        let resolved =
+            resolve_entry(&repo, &store, &cache, &head, entry, 1024 * 1024, false).unwrap();
+        assert!(resolved.is_none());
     }
 
     #[test]

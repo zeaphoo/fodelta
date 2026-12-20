@@ -129,6 +129,9 @@ pub enum FodeltaError {
         limit: u64,
     },
 
+    #[error("file changed while reading: {path}")]
+    FileChanged { path: PathBuf },
+
     #[error("cannot initialize a repository inside {ancestor} (target: {root})")]
     NestedRepository { root: PathBuf, ancestor: PathBuf },
 

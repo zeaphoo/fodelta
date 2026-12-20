@@ -18,7 +18,9 @@ worktree ──scan/ignore──▶ in-memory path→(mode, oid) ──build_tre
 - **commit** — tree + exactly one parent + author + format header + UTF-8 message.
 
 Objects are encoded as `<type> <len>\n<payload>`, hashed with BLAKE3, then zstd-compressed and
-stored at `.fodelta/objects/<oid[0..2]>/<oid[2..]>`.
+stored at `.fodelta/objects/<oid[0..2]>/<oid[2..]>`. Hashing and file-object writes verify the
+opened file and path metadata before and after the streaming read, retry transient changes a few
+ times, and fail with `file changed while reading` when the file never stabilizes.
 
 ## Disk layout
 

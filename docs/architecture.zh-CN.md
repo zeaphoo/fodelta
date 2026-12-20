@@ -17,7 +17,8 @@
 - **commit**：tree + 唯一 parent + author + 版本头 + UTF-8 消息。
 
 对象先编码为 `<type> <len>\n<payload>`，再用 BLAKE3 计算 oid，最后 zstd 压缩存储：
-`.fodelta/objects/<oid[0..2]>/<oid[2..]>`。
+`.fodelta/objects/<oid[0..2]>/<oid[2..]>`。哈希与文件对象写入会在流式读取前后校验已打开文件
+与路径的元数据，对瞬时变化重试若干次；文件持续变化时以 `file changed while reading` 明确失败。
 
 ## 磁盘布局
 

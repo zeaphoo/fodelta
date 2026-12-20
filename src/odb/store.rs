@@ -2,8 +2,104 @@
 
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 const HEADER_LIMIT: usize = 128;
+const STABLE_READ_ATTEMPTS: usize = 3;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileFingerprint {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    mtime: (i64, i64),
+    #[cfg(unix)]
+    ctime: (i64, i64),
+}
+
+impl FileFingerprint {
+    fn from_metadata(metadata: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Self {
+                len: metadata.len(),
+                modified: metadata.modified().ok(),
+                dev: metadata.dev(),
+                ino: metadata.ino(),
+                mtime: (metadata.mtime(), metadata.mtime_nsec()),
+                ctime: (metadata.ctime(), metadata.ctime_nsec()),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Self {
+                len: metadata.len(),
+                modified: metadata.modified().ok(),
+            }
+        }
+    }
+}
+
+enum StableAttempt<T> {
+    Complete(T),
+    Retry,
+}
+
+/// Run a streaming read attempt only when the opened file and path metadata
+/// stay identical before and after the attempt. Retries a few times so a
+/// transient replacement does not surface as a corrupt object.
+fn with_stable_file<T>(
+    source: &Path,
+    mut attempt: impl FnMut(&mut File, u64) -> Result<StableAttempt<T>>,
+) -> Result<T> {
+    for _ in 0..STABLE_READ_ATTEMPTS {
+        let mut file = File::open(source)?;
+        let before = FileFingerprint::from_metadata(&file.metadata()?);
+        let path_before = FileFingerprint::from_metadata(&fs::symlink_metadata(source)?);
+        if before != path_before {
+            continue;
+        }
+        let value = match attempt(&mut file, before.len)? {
+            StableAttempt::Complete(value) => value,
+            StableAttempt::Retry => continue,
+        };
+        let after = FileFingerprint::from_metadata(&file.metadata()?);
+        let path_after = FileFingerprint::from_metadata(&fs::symlink_metadata(source)?);
+        if before == after && before == path_after {
+            return Ok(value);
+        }
+    }
+    Err(FodeltaError::FileChanged {
+        path: source.to_path_buf(),
+    })
+}
+
+/// Read exactly `expected_len` bytes and confirm the file has no extra byte.
+fn read_exact_payload(
+    file: &mut File,
+    expected_len: u64,
+    mut on_chunk: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<bool> {
+    let mut remaining = expected_len;
+    let mut buffer = [0u8; 64 * 1024];
+    while remaining > 0 {
+        let take = remaining.min(buffer.len() as u64) as usize;
+        let read = file.read(&mut buffer[..take])?;
+        if read == 0 {
+            return Ok(false);
+        }
+        on_chunk(&buffer[..read])?;
+        remaining -= read as u64;
+    }
+    let mut extra = [0u8; 1];
+    Ok(file.read(&mut extra)? == 0)
+}
 
 #[derive(Debug, Clone)]
 pub struct ObjectPreview {
@@ -11,8 +107,6 @@ pub struct ObjectPreview {
     pub payload_len: u64,
     pub prefix: Vec<u8>,
 }
-use std::path::{Path, PathBuf};
-
 use crate::odb::object::{self, OID_LEN, ObjectId, ObjectKind};
 use crate::util::atomic::{TempPath, sync_dir, write_atomic_with};
 use crate::{FodeltaError, Result};
@@ -220,20 +314,21 @@ impl ObjectStore {
 
     /// Hash a file without writing an object. Used by `status` and `diff`.
     pub fn hash_file(&self, source: &Path) -> Result<ObjectId> {
-        let metadata = fs::metadata(source)?;
-        let header = format!("blob {}\n", metadata.len());
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(header.as_bytes());
-        let mut reader = BufReader::new(File::open(source)?);
-        let mut buffer = [0u8; 64 * 1024];
-        loop {
-            let read = reader.read(&mut buffer)?;
-            if read == 0 {
-                break;
+        with_stable_file(source, |file, expected_len| {
+            let header = format!("blob {expected_len}\n");
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(header.as_bytes());
+            let stable = read_exact_payload(file, expected_len, |chunk| {
+                hasher.update(chunk);
+                Ok(())
+            })?;
+            if !stable {
+                return Ok(StableAttempt::Retry);
             }
-            hasher.update(&buffer[..read]);
-        }
-        Ok(ObjectId::from_bytes(*hasher.finalize().as_bytes()))
+            Ok(StableAttempt::Complete(ObjectId::from_bytes(
+                *hasher.finalize().as_bytes(),
+            )))
+        })
     }
 
     pub fn read_blob(&self, oid: ObjectId) -> Result<Vec<u8>> {
@@ -311,50 +406,66 @@ impl ObjectStore {
 
     /// Hash and store a file without loading it fully into memory.
     pub fn write_file(&self, source: &Path) -> Result<ObjectId> {
-        let metadata = fs::metadata(source)?;
-        if metadata.len() > self.max_object_size {
-            return Err(FodeltaError::FileTooLarge {
-                path: source.to_path_buf(),
-                size: metadata.len(),
-                limit: self.max_object_size,
-            });
-        }
+        self.write_file_limited(source, None)?
+            .ok_or_else(|| FodeltaError::Io(std::io::Error::other("unexpected skipped file")))
+    }
 
-        let header = format!("blob {}\n", metadata.len());
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(header.as_bytes());
+    /// Like [`Self::write_file`], but returns `Ok(None)` when the freshly
+    /// observed file is larger than `max_size` (an admission limit).
+    pub fn write_file_limited(
+        &self,
+        source: &Path,
+        max_size: Option<u64>,
+    ) -> Result<Option<ObjectId>> {
+        let written = with_stable_file(source, |file, expected_len| {
+            if max_size.is_some_and(|limit| expected_len > limit) {
+                return Ok(StableAttempt::Complete(None));
+            }
+            if expected_len > self.max_object_size {
+                return Err(FodeltaError::FileTooLarge {
+                    path: source.to_path_buf(),
+                    size: expected_len,
+                    limit: self.max_object_size,
+                });
+            }
 
-        fs::create_dir_all(&self.root)?;
-        let temp = TempPath::new_in(&self.root)?;
-        {
-            let file = File::create(temp.path())?;
-            let writer = BufWriter::new(file);
-            let mut encoder = zstd::stream::write::Encoder::new(writer, self.compression)?;
-            encoder.include_checksum(true)?;
-            encoder.write_all(header.as_bytes())?;
+            let header = format!("blob {expected_len}\n");
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(header.as_bytes());
 
-            let mut reader = BufReader::new(File::open(source)?);
-            let mut buffer = [0u8; 64 * 1024];
-            loop {
-                let read = reader.read(&mut buffer)?;
-                if read == 0 {
-                    break;
+            fs::create_dir_all(&self.root)?;
+            let temp = TempPath::new_in(&self.root)?;
+            {
+                let output = File::create(temp.path())?;
+                let writer = BufWriter::new(output);
+                let mut encoder = zstd::stream::write::Encoder::new(writer, self.compression)?;
+                encoder.include_checksum(true)?;
+                encoder.write_all(header.as_bytes())?;
+                let stable = read_exact_payload(file, expected_len, |chunk| {
+                    hasher.update(chunk);
+                    encoder.write_all(chunk)?;
+                    Ok(())
+                })?;
+                if !stable {
+                    return Ok(StableAttempt::Retry);
                 }
-                hasher.update(&buffer[..read]);
-                encoder.write_all(&buffer[..read])?;
+                let writer = encoder.finish()?;
+                let output = writer.into_inner().map_err(|error| error.into_error())?;
+                if self.fsync {
+                    output.sync_all()?;
+                }
             }
 
-            let writer = encoder.finish()?;
-            let file = writer.into_inner().map_err(|error| error.into_error())?;
-            if self.fsync {
-                file.sync_all()?;
-            }
-        }
+            let oid = ObjectId::from_bytes(*hasher.finalize().as_bytes());
+            Ok(StableAttempt::Complete(Some((oid, temp))))
+        })?;
 
-        let oid = ObjectId::from_bytes(*hasher.finalize().as_bytes());
+        let Some((oid, temp)) = written else {
+            return Ok(None);
+        };
         let destination = self.path_for(oid);
         if destination.is_file() {
-            return Ok(oid);
+            return Ok(Some(oid));
         }
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent)?;
@@ -363,7 +474,7 @@ impl ObjectStore {
         if self.fsync {
             sync_dir(&self.root)?;
         }
-        Ok(oid)
+        Ok(Some(oid))
     }
 
     pub fn iter_oids(&self) -> Result<Vec<ObjectId>> {
@@ -470,6 +581,94 @@ mod tests {
         assert!(store.read_capped(oid, 16).unwrap().is_none());
         let (_, payload) = store.read_capped(oid, 4096).unwrap().unwrap();
         assert_eq!(payload, data);
+    }
+
+    #[test]
+    fn stable_read_retries_when_file_changes_between_checkpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("changing.bin");
+        fs::write(&path, b"abc").unwrap();
+        let mut attempts = 0;
+        let length = with_stable_file(&path, |_file, expected_len| {
+            attempts += 1;
+            if attempts == 1 {
+                fs::write(&path, b"abcdef")?;
+            }
+            Ok(StableAttempt::Complete(expected_len))
+        })
+        .unwrap();
+        assert_eq!(attempts, 2);
+        assert_eq!(length, 6);
+    }
+
+    #[test]
+    fn stable_read_fails_after_persistent_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("always-changing.bin");
+        fs::write(&path, b"a").unwrap();
+        let mut attempts = 0;
+        let error = with_stable_file(&path, |_file, _expected_len| {
+            attempts += 1;
+            fs::write(&path, vec![b'x'; attempts + 1])?;
+            Ok(StableAttempt::Complete(()))
+        })
+        .unwrap_err();
+        assert_eq!(attempts, STABLE_READ_ATTEMPTS);
+        assert!(matches!(error, FodeltaError::FileChanged { .. }));
+    }
+
+    #[test]
+    fn exact_payload_read_detects_length_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("payload.bin");
+        fs::write(&path, b"abcde").unwrap();
+
+        let mut file = File::open(&path).unwrap();
+        let mut seen = Vec::new();
+        assert!(
+            !read_exact_payload(&mut file, 4, |chunk| {
+                seen.extend_from_slice(chunk);
+                Ok(())
+            })
+            .unwrap()
+        );
+        assert_eq!(seen, b"abcd");
+
+        let mut file = File::open(&path).unwrap();
+        assert!(!read_exact_payload(&mut file, 6, |_| Ok(())).unwrap());
+
+        let mut file = File::open(&path).unwrap();
+        let mut seen = Vec::new();
+        assert!(
+            read_exact_payload(&mut file, 5, |chunk| {
+                seen.extend_from_slice(chunk);
+                Ok(())
+            })
+            .unwrap()
+        );
+        assert_eq!(seen, b"abcde");
+    }
+
+    #[test]
+    fn write_file_limited_skips_without_creating_objects() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let source = dir.path().join("input.bin");
+        fs::write(&source, b"0123456789").unwrap();
+
+        assert!(
+            store
+                .write_file_limited(&source, Some(9))
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.iter_oids().unwrap().is_empty());
+
+        let oid = store
+            .write_file_limited(&source, Some(10))
+            .unwrap()
+            .unwrap();
+        assert_eq!(store.read_blob(oid).unwrap(), b"0123456789");
     }
 
     #[test]
