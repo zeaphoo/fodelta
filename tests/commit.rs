@@ -93,6 +93,34 @@ fn allow_large_files_config_is_honoured() {
 }
 
 #[test]
+fn object_size_ceiling_is_independent_from_admission_limit() {
+    let repo = TestRepo::new();
+    init(&repo);
+    for (key, value) in [
+        ("core.max_file_size_mb", "1"),
+        ("core.max_object_size_mb", "1"),
+        ("core.allow_large_files", "true"),
+    ] {
+        assert!(run(&repo, &["config", key, value]).status.success());
+    }
+    repo.write("big.bin", vec![0u8; 1024 * 1024 + 512 * 1024]);
+
+    let blocked = run(&repo, &["commit", "-m", "ceiling"]);
+    assert_eq!(blocked.status.code(), Some(2));
+    let err = stderr(&blocked);
+    assert!(err.contains("too large"), "{err}");
+    assert!(err.contains("1048576"), "{err}");
+
+    assert!(
+        run(&repo, &["config", "core.max_object_size_mb", "2"])
+            .status
+            .success()
+    );
+    let allowed = run(&repo, &["commit", "-m", "ceiling"]);
+    assert!(allowed.status.success(), "stderr: {}", stderr(&allowed));
+}
+
+#[test]
 fn ignored_file_cannot_be_committed_explicitly() {
     let repo = TestRepo::new();
     init(&repo);

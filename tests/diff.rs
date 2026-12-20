@@ -138,6 +138,88 @@ fn large_binaries_are_classified_before_loading_content() {
 }
 
 #[test]
+fn stored_large_binary_diff_probes_without_inlining() {
+    let repo = TestRepo::new();
+    init(&repo);
+    assert!(
+        run(&repo, &["config", "diff.max_inline_bytes", "1024"])
+            .status
+            .success()
+    );
+    let mut first = vec![b'a'; 64 * 1024];
+    first[10_000] = 0;
+    repo.write("large.bin", &first);
+    assert!(run(&repo, &["commit", "-m", "first"]).status.success());
+    let mut second = first.clone();
+    second[40_000] = b'z';
+    repo.write("large.bin", &second);
+    assert!(run(&repo, &["commit", "-m", "second"]).status.success());
+
+    let output = run(&repo, &["diff", "HEAD~1", "HEAD"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    assert!(
+        text.contains("Binary files a/large.bin and b/large.bin differ"),
+        "{text}"
+    );
+    assert!(!text.contains("aaaa"), "{text}");
+}
+
+#[test]
+fn rename_detection_skips_binary_and_oversized_content() {
+    let repo = TestRepo::new();
+    init(&repo);
+    assert!(
+        run(&repo, &["config", "diff.max_inline_bytes", "1024"])
+            .status
+            .success()
+    );
+
+    let mut binary = vec![b'x'; 64 * 1024];
+    binary[10_000] = 0;
+    repo.write("old.bin", &binary);
+    let text = vec![b'l'; 4096];
+    repo.write("old.txt", &text);
+    assert!(run(&repo, &["commit", "-m", "seed"]).status.success());
+
+    let mut changed_binary = binary.clone();
+    changed_binary[40_000] = b'y';
+    repo.write("new.bin", &changed_binary);
+    repo.write("new.txt", vec![b'm'; 4096]);
+    std::fs::remove_file(repo.path_of("old.bin")).unwrap();
+    std::fs::remove_file(repo.path_of("old.txt")).unwrap();
+
+    let output = run(&repo, &["diff", "--name-status"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("D\told.bin"), "{text}");
+    assert!(text.contains("A\tnew.bin"), "{text}");
+    assert!(text.contains("D\told.txt"), "{text}");
+    assert!(text.contains("A\tnew.txt"), "{text}");
+    assert!(!text.lines().any(|line| line.starts_with('R')), "{text}");
+}
+
+#[test]
+fn exact_rename_of_large_binary_is_detected() {
+    let repo = TestRepo::new();
+    init(&repo);
+    assert!(
+        run(&repo, &["config", "diff.max_inline_bytes", "1024"])
+            .status
+            .success()
+    );
+    let mut data = vec![b'x'; 64 * 1024];
+    data[10_000] = 0;
+    repo.write("old.bin", &data);
+    assert!(run(&repo, &["commit", "-m", "seed"]).status.success());
+    std::fs::rename(repo.path_of("old.bin"), repo.path_of("new.bin")).unwrap();
+
+    let output = run(&repo, &["diff", "--name-status"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output).trim(), "R100\told.bin\tnew.bin");
+}
+
+#[test]
 fn binary_files_are_not_dumped() {
     let repo = TestRepo::new();
     init(&repo);

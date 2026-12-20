@@ -43,6 +43,40 @@ fn restore_worktree_from_head() {
 }
 
 #[test]
+fn restore_streams_large_file_and_preserves_mode() {
+    let repo = TestRepo::new();
+    init(&repo);
+    let data: Vec<u8> = (0..(200 * 1024))
+        .map(|index| ((index * 17 + 3) % 251) as u8)
+        .collect();
+    repo.write("big.bin", &data);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            repo.path_of("big.bin"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    assert!(run(&repo, &["commit", "-m", "big"]).status.success());
+    repo.write("big.bin", b"dirty");
+
+    let output = run(&repo, &["restore", "--", "big.bin"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(repo.read("big.bin"), data);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(repo.path_of("big.bin"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_ne!(mode & 0o111, 0, "mode {mode:o}");
+    }
+}
+
+#[test]
 fn restore_from_older_revision() {
     let repo = TestRepo::new();
     seed(&repo);

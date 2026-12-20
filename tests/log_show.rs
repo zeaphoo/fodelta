@@ -93,6 +93,21 @@ fn show_outputs_blob_bytes() {
 }
 
 #[test]
+fn show_streams_blob_across_buffer_chunks() {
+    let repo = TestRepo::new();
+    init(&repo);
+    let data: Vec<u8> = (0..(256 * 1024))
+        .map(|index| ((index * 31 + 7) % 251) as u8)
+        .collect();
+    repo.write("big.bin", &data);
+    assert!(run(&repo, &["commit", "-m", "big"]).status.success());
+
+    let output = run(&repo, &["show", "HEAD:big.bin"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(output.stdout, data);
+}
+
+#[test]
 fn show_missing_path_is_an_error() {
     let repo = TestRepo::new();
     seed_history(&repo);

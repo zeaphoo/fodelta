@@ -289,6 +289,61 @@ fn filtered_commit_reports_hidden_paths_and_status_lists_reasons() {
 }
 
 #[test]
+fn filtered_commit_summary_truncates_and_quiet_suppresses() {
+    let repo = TestRepo::new();
+    assert_ok(&run(&repo, &["init"]));
+    repo.write(".gitignore", b"*.log\n");
+    repo.write("src/main.rs", b"fn main() {}\n");
+    for index in 0..7 {
+        repo.write(&format!("f{index}.log"), b"log");
+    }
+    let output = run(&repo, &["--filter-ignored", "commit", "-m", "filtered"]);
+    assert_ok(&output);
+    let err = stderr(&output);
+    assert!(err.contains("filtered out 7 path(s)"), "{err}");
+    assert!(err.contains("(2 more)"), "{err}");
+    assert!(err.contains("f0.log"), "{err}");
+    assert!(!err.contains("f6.log"), "{err}");
+
+    repo.write("src/next.rs", b"// next\n");
+    let quiet = run(&repo, &["-q", "--filter-ignored", "commit", "-m", "quiet"]);
+    assert_ok(&quiet);
+    assert!(
+        !stderr(&quiet).contains("filtered out"),
+        "{}",
+        stderr(&quiet)
+    );
+}
+
+#[test]
+fn nested_gitignore_rules_apply_in_filter_mode() {
+    let repo = TestRepo::new();
+    assert_ok(&run(&repo, &["init"]));
+    repo.write("src/.gitignore", b"*.tmp\n!keep.tmp\n");
+    repo.write("src/drop.tmp", b"drop");
+    repo.write("src/keep.tmp", b"keep");
+
+    let output = run(&repo, &["--filter-ignored", "commit", "-m", "nested"]);
+    assert_ok(&output);
+    assert_eq!(
+        run(&repo, &["show", "HEAD:src/keep.tmp"]).status.code(),
+        Some(0)
+    );
+    assert_eq!(
+        run(&repo, &["show", "HEAD:src/drop.tmp"]).status.code(),
+        Some(2)
+    );
+
+    let status = run(&repo, &["--filter-ignored", "status", "--ignored"]);
+    assert_ok(&status);
+    let text = stdout(&status);
+    assert!(
+        text.contains("src/drop.tmp (src/.gitignore: *.tmp)"),
+        "{text}"
+    );
+}
+
+#[test]
 fn filter_flag_is_rejected_for_worktree_writing_commands() {
     let repo = TestRepo::new();
     assert_ok(&run(&repo, &["init"]));

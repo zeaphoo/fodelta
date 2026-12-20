@@ -379,6 +379,19 @@ color = "auto"
     }
 
     #[test]
+    fn object_ceiling_is_independent_from_file_limit() {
+        let mut config = Config::default();
+        config.set("core.max_file_size_mb", "1").unwrap();
+        assert_eq!(
+            config.max_object_size_bytes(),
+            config.core.max_object_size_mb * 1024 * 1024
+        );
+        config.set("core.max_object_size_mb", "3").unwrap();
+        assert_eq!(config.max_object_size_bytes(), 3 * 1024 * 1024);
+        assert_eq!(config.get("core.max_object_size_mb").unwrap(), "3");
+    }
+
+    #[test]
     fn symlinks_can_be_switched_off() {
         let mut config = Config::default();
         config.set("core.symlinks", "false").unwrap();
