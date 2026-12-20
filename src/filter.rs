@@ -77,7 +77,7 @@ impl FilterReason {
         match self {
             Self::RepositoryInternal => "repository directory".to_string(),
             Self::IgnoreRule { source, pattern } => {
-                format!("{}: {pattern}", source.display())
+                format!("{}: {pattern}", path::display(&path::path_to_bytes(source)))
             }
             Self::BuiltinDefault => "built-in default".to_string(),
         }

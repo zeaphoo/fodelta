@@ -509,6 +509,23 @@ fn name_only_zero_keeps_paths_that_break_lines() {
     let repo = TestRepo::new();
     init(&repo);
     write_raw_path(&repo, b"line\nbreak.txt", b"x\n");
+
+    let output = run(&repo, &["diff", "--name-only", "-z"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let records: Vec<&[u8]> = output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|record| !record.is_empty())
+        .collect();
+    assert_eq!(records.len(), 1, "records: {records:?}");
+    assert!(records.contains(&&b"line\nbreak.txt"[..]));
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn name_only_zero_keeps_invalid_utf8_paths() {
+    let repo = TestRepo::new();
+    init(&repo);
     write_raw_path(&repo, b"invalid-\xff-name.txt", b"y\n");
 
     let output = run(&repo, &["diff", "--name-only", "-z"]);
@@ -518,8 +535,7 @@ fn name_only_zero_keeps_paths_that_break_lines() {
         .split(|byte| *byte == 0)
         .filter(|record| !record.is_empty())
         .collect();
-    assert_eq!(records.len(), 2, "records: {records:?}");
-    assert!(records.contains(&&b"line\nbreak.txt"[..]));
+    assert_eq!(records.len(), 1, "records: {records:?}");
     assert!(records.contains(&&b"invalid-\xff-name.txt"[..]));
 }
 
