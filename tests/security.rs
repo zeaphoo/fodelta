@@ -3,9 +3,6 @@ mod common;
 use std::process::Output;
 
 use common::TestRepo;
-use fodelta::history::{TreeEntryInfo, TreeMap, build_trees};
-use fodelta::odb::{Commit, MODE_FILE, ObjectKind};
-use fodelta::repo::{MAIN_REF, Repository, refs};
 
 fn run(repo: &TestRepo, args: &[&str]) -> Output {
     repo.command().args(args).output().expect("run fodelta")
@@ -38,6 +35,10 @@ fn restore_rejects_absolute_paths() {
 #[cfg(unix)]
 #[test]
 fn restore_does_not_write_through_a_symlinked_parent() {
+    use fodelta::history::{TreeEntryInfo, TreeMap, build_trees};
+    use fodelta::odb::{Commit, MODE_FILE, ObjectKind};
+    use fodelta::repo::{MAIN_REF, Repository, refs};
+
     let repo = TestRepo::new();
     assert!(run(&repo, &["init"]).status.success());
 
