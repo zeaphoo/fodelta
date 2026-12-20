@@ -382,7 +382,8 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode> {
                             .path
                             .strip_prefix(&repo.root)
                             .unwrap_or(&exclusion.path);
-                        println!("Excluded {} in {}", git_exclude::PATTERN, shown.display());
+                        let shown = path::display(&path::path_to_bytes(shown));
+                        println!("Excluded {} in {}", git_exclude::PATTERN, shown);
                     }
                 }
                 Ok(_) => {}
