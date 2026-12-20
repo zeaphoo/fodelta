@@ -61,12 +61,13 @@ fodelta commit -m "empty" --allow-empty
 
 - 不带路径：全量快照，所有未跟踪且未忽略的新文件都会进入提交。使用 `--filter-ignored` 时，
   被严格过滤规则隐藏的路径即使已在 `HEAD` 中也不会进入新 tree，因此下一次真实提交会自动把它们
-  从快照中移除，而不触碰工作区文件。
+  从快照中移除，而不触碰工作区文件。超过 `core.max_file_size_mb` 的文件会被跳过并在 stderr
+  提示，而不是导致整次提交失败；已跟踪文件被跳过修改时保留上一版本快照条目。
 - 带路径：只提交指定文件或目录前缀下的变更；其他修改保留在工作区，不会被记录成任何排除状态。
+  显式指定具体文件（`commit -- big.bin`）时无论大小都会提交；指定目录前缀则遵循自动跳过规则。
 - 未跟踪且被忽略的文件即使显式指定也会被拒绝，需在 `.gitignore` 中加入 `!path`。
 - 提交信息不能为空。
-- 超过 `core.max_file_size_mb` 的文件需要 `--allow-large-files` 或
-  `core.allow_large_files = true`。该限制只针对新写入的内容；
+- `--allow-large-files` 或 `core.allow_large_files = true` 也会让自动提交包含超过限制的文件；
   已跟踪且未变化的大文件会复用已有对象，无需再次传该参数。`core.max_object_size_mb` 是读写
   单个对象的独立安全上限。
 

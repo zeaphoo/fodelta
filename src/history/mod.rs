@@ -7,7 +7,7 @@ pub mod rollback;
 pub mod show;
 pub mod tree_map;
 
-pub use commit::{CommitOptions, CommitOutcome, create_commit};
+pub use commit::{CommitOptions, CommitOutcome, SkippedLarge, create_commit};
 pub use log::{ChangeKind, LogEntry, LogOptions, diff_maps, log_entries};
 pub use revparse::{read_commit, resolve};
 pub use rollback::{RollbackOptions, RollbackOutcome, rollback};

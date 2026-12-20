@@ -19,6 +19,10 @@
   stream content with bounded buffers, so large binary files are classified without being loaded
   into memory. Unchanged tracked files above `core.max_file_size_mb` no longer need
   `--allow-large-files` again on later commits.
+- Automatic commits now skip files above `core.max_file_size_mb` and report them on stderr instead
+  of failing the whole snapshot; explicitly named file paths always commit regardless of size, and
+  `--allow-large-files` / `core.allow_large_files = true` also includes oversized files in
+  automatic commits.
 
 ### Fixed
 
@@ -41,6 +45,9 @@
 - diff、重命名检测、`show <rev>:<path>` 与恢复改为先探测对象大小和前缀、再按上限流式读取，
   大型二进制文件无需完整载入内存即可判定；已跟踪且未变化的大文件后续提交不再需要再次指定
   `--allow-large-files`。
+- 自动提交现在会跳过超过 `core.max_file_size_mb` 的文件并在 stderr 报告，而不是让整次快照失败；
+  显式指定具体文件路径时无论大小都会提交，`--allow-large-files` / `core.allow_large_files = true`
+  也会在自动提交中包含超限文件。
 
 **修复**
 

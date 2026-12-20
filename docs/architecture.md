@@ -37,9 +37,12 @@ stored at `.fodelta/objects/<oid[0..2]>/<oid[2..]>`.
 
 There is no persistent index. `commit` takes the working tree as its input:
 
-- Without paths: scan every non-ignored file, including untracked new files.
+- Without paths: scan every non-ignored file, including untracked new files. Files over
+  `core.max_file_size_mb` are skipped and reported instead of aborting the commit; skipped tracked
+  modifications keep the parent tree entry.
 - With paths: start from the parent tree and replace only the selected paths; everything else keeps
-  the parent's content.
+  the parent's content. An exact file path bypasses the size limit, while a directory prefix still
+  skips oversized files.
 - Ignore rules come only from `.gitignore` files. Tracked files win over later ignore rules by
   default; `--filter-ignored` opts into a strict snapshot view where they stay hidden and common
   build/cache output is skipped unless re-included or Git-tracked. `init` appends `.fodelta/` to

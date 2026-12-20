@@ -65,7 +65,36 @@ fn selective_commit_leaves_other_changes() {
 }
 
 #[test]
-fn allow_large_files_config_is_honoured() {
+fn auto_commit_skips_oversized_files_and_reports_them() {
+    let repo = TestRepo::new();
+    init(&repo);
+    assert!(
+        run(&repo, &["config", "core.max_file_size_mb", "1"])
+            .status
+            .success()
+    );
+    repo.write("small.txt", b"ok");
+    repo.write("big.bin", vec![0u8; 1024 * 1024 + 512 * 1024]);
+
+    let output = run(&repo, &["commit", "-m", "mixed"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let err = stderr(&output);
+    assert!(
+        err.contains("warning: skipped 1 file(s) over 1 MiB"),
+        "{err}"
+    );
+    assert!(err.contains("big.bin"), "{err}");
+    assert_eq!(
+        run(&repo, &["show", "HEAD:small.txt"]).status.code(),
+        Some(0)
+    );
+    assert_eq!(run(&repo, &["show", "HEAD:big.bin"]).status.code(), Some(2));
+    let status = stdout(&run(&repo, &["status"]));
+    assert!(status.contains("new file: big.bin"), "{status}");
+}
+
+#[test]
+fn auto_commit_reports_when_only_oversized_files_exist() {
     let repo = TestRepo::new();
     init(&repo);
     assert!(
@@ -75,13 +104,50 @@ fn allow_large_files_config_is_honoured() {
     );
     repo.write("big.bin", vec![0u8; 1024 * 1024 + 512 * 1024]);
 
-    let blocked = run(&repo, &["commit", "-m", "big"]);
-    assert_eq!(blocked.status.code(), Some(2));
+    let output = run(&repo, &["commit", "-m", "big"]);
+    assert_eq!(output.status.code(), Some(2));
+    let err = stderr(&output);
+    assert!(err.contains("skipping oversized"), "{err}");
+    assert!(err.contains("big.bin"), "{err}");
+}
+
+#[test]
+fn explicit_file_commits_even_over_max_file_size() {
+    let repo = TestRepo::new();
+    init(&repo);
     assert!(
-        stderr(&blocked).contains("too large"),
-        "{}",
-        stderr(&blocked)
+        run(&repo, &["config", "core.max_file_size_mb", "1"])
+            .status
+            .success()
     );
+    repo.write("big.bin", vec![0u8; 1024 * 1024 + 512 * 1024]);
+
+    let output = run(&repo, &["commit", "-m", "big", "--", "big.bin"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(!stderr(&output).contains("skipped"), "{}", stderr(&output));
+    assert_eq!(run(&repo, &["show", "HEAD:big.bin"]).status.code(), Some(0));
+}
+
+#[test]
+fn allow_large_files_config_is_honoured() {
+    let repo = TestRepo::new();
+    init(&repo);
+    assert!(
+        run(&repo, &["config", "core.max_file_size_mb", "1"])
+            .status
+            .success()
+    );
+    repo.write("small.txt", b"ok");
+    repo.write("big.bin", vec![0u8; 1024 * 1024 + 512 * 1024]);
+
+    let skipped = run(&repo, &["commit", "-m", "big"]);
+    assert!(skipped.status.success(), "stderr: {}", stderr(&skipped));
+    assert!(
+        stderr(&skipped).contains("skipped 1 file(s)"),
+        "{}",
+        stderr(&skipped)
+    );
+    assert_eq!(run(&repo, &["show", "HEAD:big.bin"]).status.code(), Some(2));
 
     assert!(
         run(&repo, &["config", "core.allow_large_files", "true"])
@@ -90,6 +156,12 @@ fn allow_large_files_config_is_honoured() {
     );
     let allowed = run(&repo, &["commit", "-m", "big"]);
     assert!(allowed.status.success(), "stderr: {}", stderr(&allowed));
+    assert!(
+        !stderr(&allowed).contains("skipped"),
+        "{}",
+        stderr(&allowed)
+    );
+    assert_eq!(run(&repo, &["show", "HEAD:big.bin"]).status.code(), Some(0));
 }
 
 #[test]

@@ -31,6 +31,13 @@ pub struct CommitOutcome {
     pub changed: usize,
     pub remaining: usize,
     pub filtered: Vec<FilteredEntry>,
+    pub skipped_large: Vec<SkippedLarge>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedLarge {
+    pub path: Vec<u8>,
+    pub size: u64,
 }
 
 pub fn create_commit(repo: &Repository, options: &CommitOptions) -> Result<CommitOutcome> {
@@ -59,9 +66,10 @@ pub fn create_commit(repo: &Repository, options: &CommitOptions) -> Result<Commi
         head_map.clone()
     };
     let mut selected_worktree: Vec<(&WorktreeEntry, ObjectId)> = Vec::new();
+    let mut skipped_large: Vec<SkippedLarge> = Vec::new();
 
     if options.paths.is_empty() {
-        let resolved: Vec<Result<ObjectId>> = worktree
+        let resolved: Vec<Result<Option<ObjectId>>> = worktree
             .par_iter()
             .map(|entry| {
                 resolve_entry(
@@ -75,18 +83,33 @@ pub fn create_commit(repo: &Repository, options: &CommitOptions) -> Result<Commi
                 )
             })
             .collect();
-        for (entry, oid) in worktree.iter().zip(resolved) {
-            let oid = oid?;
-            new_map.insert(
-                entry.path.clone(),
-                TreeEntryInfo {
-                    mode: entry.tree_mode(),
-                    oid,
-                },
-            );
-            selected_worktree.push((entry, oid));
+        for (entry, result) in worktree.iter().zip(resolved) {
+            match result? {
+                Some(oid) => {
+                    new_map.insert(
+                        entry.path.clone(),
+                        TreeEntryInfo {
+                            mode: entry.tree_mode(),
+                            oid,
+                        },
+                    );
+                    selected_worktree.push((entry, oid));
+                }
+                None => {
+                    skipped_large.push(SkippedLarge {
+                        path: entry.path.clone(),
+                        size: entry.stat.size,
+                    });
+                    // A skipped modification to an already tracked file keeps
+                    // its previous snapshot entry instead of deleting it.
+                    if let Some(old) = head_map.get(&entry.path) {
+                        new_map.insert(entry.path.clone(), *old);
+                    }
+                }
+            }
         }
     } else {
+        let mut skipped_seen = BTreeSet::new();
         for spec in &options.paths {
             let head_matches: Vec<Vec<u8>> = head_map
                 .keys()
@@ -122,28 +145,63 @@ pub fn create_commit(repo: &Repository, options: &CommitOptions) -> Result<Commi
 
             new_map.retain(|candidate, _| !path::is_within(spec, candidate));
             for entry in worktree_matches {
-                let oid = resolve_entry(
+                let explicit_file = options
+                    .paths
+                    .iter()
+                    .any(|candidate| candidate.as_slice() == entry.path.as_slice());
+                let allow_large = options.allow_large_files || explicit_file;
+                match resolve_entry(
                     repo,
                     &store,
                     &cache,
                     &head_map,
                     entry,
                     max_file_size,
-                    options.allow_large_files,
-                )?;
-                new_map.insert(
-                    entry.path.clone(),
-                    TreeEntryInfo {
-                        mode: entry.tree_mode(),
-                        oid,
-                    },
-                );
-                selected_worktree.push((entry, oid));
+                    allow_large,
+                )? {
+                    Some(oid) => {
+                        new_map.insert(
+                            entry.path.clone(),
+                            TreeEntryInfo {
+                                mode: entry.tree_mode(),
+                                oid,
+                            },
+                        );
+                        selected_worktree.push((entry, oid));
+                    }
+                    None => {
+                        if skipped_seen.insert(entry.path.clone()) {
+                            skipped_large.push(SkippedLarge {
+                                path: entry.path.clone(),
+                                size: entry.stat.size,
+                            });
+                        }
+                        if let Some(old) = head_map.get(&entry.path) {
+                            new_map.insert(entry.path.clone(), *old);
+                        }
+                    }
+                }
             }
         }
     }
+    skipped_large.sort_by(|a, b| a.path.cmp(&b.path));
 
     if new_map == head_map && !options.allow_empty {
+        if !skipped_large.is_empty() {
+            let sample: Vec<String> = skipped_large
+                .iter()
+                .take(5)
+                .map(|entry| path::display(&entry.path))
+                .collect();
+            let more = if skipped_large.len() > sample.len() {
+                format!(" ... ({} more)", skipped_large.len() - sample.len())
+            } else {
+                String::new()
+            };
+            return Err(FodeltaError::NothingToCommitSkipped {
+                paths: format!("{}{more}", sample.join(", ")),
+            });
+        }
         return Err(FodeltaError::NothingToCommit);
     }
 
@@ -173,6 +231,7 @@ pub fn create_commit(repo: &Repository, options: &CommitOptions) -> Result<Commi
         changed,
         remaining,
         filtered,
+        skipped_large,
     })
 }
 
@@ -184,55 +243,45 @@ fn resolve_entry(
     entry: &WorktreeEntry,
     limit: u64,
     allow_large: bool,
-) -> Result<ObjectId> {
+) -> Result<Option<ObjectId>> {
     if entry.symlink_fallback {
         if let Some(oid) = cache.lookup(&entry.path, entry.stat)
             && store.exists(oid)
         {
-            return Ok(oid);
+            return Ok(Some(oid));
         }
-        ensure_size(entry, limit, allow_large)?;
-        return store.write_file(&entry.absolute(&repo.root));
+        return store.write_file(&entry.absolute(&repo.root)).map(Some);
     }
     match entry.kind {
         EntryKind::Symlink => {
             let target = scan::symlink_target_bytes(&entry.absolute(&repo.root))?;
             let oid = crate::odb::blob_hash(&target);
             if store.exists(oid) {
-                return Ok(oid);
+                return Ok(Some(oid));
             }
-            store.write_blob(&target)
+            store.write_blob(&target).map(Some)
         }
         EntryKind::File => {
             if let Some(oid) = cache.lookup(&entry.path, entry.stat)
                 && store.exists(oid)
             {
-                return Ok(oid);
+                return Ok(Some(oid));
             }
-            // An unchanged tracked file can reuse its stored blob without
-            // re-checking the admission limit, so admitting a large file once
-            // does not block every later commit.
             if head.contains_key(&entry.path) {
+                // Reuse a stored blob when the tracked content is unchanged,
+                // so an admitted large file does not need the flag again and
+                // is not reported as newly skipped.
                 let oid = store.hash_file(&entry.absolute(&repo.root))?;
                 if store.exists(oid) {
-                    return Ok(oid);
+                    return Ok(Some(oid));
                 }
             }
-            ensure_size(entry, limit, allow_large)?;
-            store.write_file(&entry.absolute(&repo.root))
+            if entry.stat.size > limit && !allow_large {
+                return Ok(None);
+            }
+            store.write_file(&entry.absolute(&repo.root)).map(Some)
         }
     }
-}
-
-fn ensure_size(entry: &WorktreeEntry, limit: u64, allow_large: bool) -> Result<()> {
-    if entry.kind == EntryKind::File && entry.stat.size > limit && !allow_large {
-        return Err(FodeltaError::FileTooLarge {
-            path: path::bytes_to_path(&entry.path),
-            size: entry.stat.size,
-            limit,
-        });
-    }
-    Ok(())
 }
 
 fn count_changes(before: &TreeMap, after: &TreeMap) -> usize {
@@ -424,16 +473,24 @@ mod tests {
     }
 
     #[test]
-    fn large_files_need_the_flag() {
+    fn oversized_files_are_skipped_in_auto_commit() {
         let (_dir, repo) = repo();
         let mut config = repo.config.clone();
         config.core.max_file_size_mb = 1;
         config.save(&repo.config_path()).unwrap();
         let repo = Repository::open(&repo.root).unwrap();
         write(&repo, "big.bin", &vec![0u8; 1024 * 1024 + 512 * 1024]);
-        let error = commit(&repo, Vec::new()).unwrap_err();
-        assert!(matches!(error, FodeltaError::FileTooLarge { .. }));
+        write(&repo, "small.txt", b"ok");
 
+        let outcome = commit(&repo, Vec::new()).unwrap();
+        assert_eq!(outcome.changed, 1);
+        assert_eq!(outcome.skipped_large.len(), 1);
+        assert_eq!(outcome.skipped_large[0].path, b"big.bin".to_vec());
+        let head = head_tree(&repo).unwrap();
+        assert!(head.contains_key(b"small.txt".as_slice()));
+        assert!(!head.contains_key(b"big.bin".as_slice()));
+
+        write(&repo, "huge.bin", &vec![0u8; 1024 * 1024 + 512 * 1024]);
         let outcome = create_commit(
             &repo,
             &CommitOptions {
@@ -443,8 +500,74 @@ mod tests {
                 filter_ignored: false,
                 paths: Vec::new(),
             },
+        )
+        .unwrap();
+        assert!(outcome.skipped_large.is_empty());
+        assert!(
+            head_tree(&repo)
+                .unwrap()
+                .contains_key(b"huge.bin".as_slice())
         );
-        assert!(outcome.is_ok(), "{outcome:?}");
+    }
+
+    #[test]
+    fn explicit_path_bypasses_the_file_size_limit() {
+        let (_dir, repo) = repo();
+        let mut config = repo.config.clone();
+        config.core.max_file_size_mb = 1;
+        config.save(&repo.config_path()).unwrap();
+        let repo = Repository::open(&repo.root).unwrap();
+        write(&repo, "big.bin", &vec![0u8; 1024 * 1024 + 512 * 1024]);
+
+        let outcome = commit(&repo, vec![b"big.bin".to_vec()]).unwrap();
+        assert!(outcome.skipped_large.is_empty());
+        assert!(
+            head_tree(&repo)
+                .unwrap()
+                .contains_key(b"big.bin".as_slice())
+        );
+    }
+
+    #[test]
+    fn skipped_modification_keeps_previous_tree_entry() {
+        let (_dir, repo) = repo();
+        let mut config = repo.config.clone();
+        config.core.max_file_size_mb = 1;
+        config.save(&repo.config_path()).unwrap();
+        let repo = Repository::open(&repo.root).unwrap();
+        write(&repo, "big.bin", &vec![1u8; 1024 * 1024 + 512 * 1024]);
+        commit(&repo, vec![b"big.bin".to_vec()]).unwrap();
+        let old_oid = head_tree(&repo)
+            .unwrap()
+            .get(b"big.bin".as_slice())
+            .unwrap()
+            .oid;
+
+        write(&repo, "big.bin", &vec![2u8; 1024 * 1024 + 512 * 1024]);
+        write(&repo, "small.txt", b"ok");
+        let outcome = commit(&repo, Vec::new()).unwrap();
+        assert_eq!(outcome.skipped_large.len(), 1);
+        let head = head_tree(&repo).unwrap();
+        assert_eq!(head.get(b"big.bin".as_slice()).unwrap().oid, old_oid);
+        assert!(head.contains_key(b"small.txt".as_slice()));
+    }
+
+    #[test]
+    fn only_skipped_files_reports_which_were_left_out() {
+        let (_dir, repo) = repo();
+        let mut config = repo.config.clone();
+        config.core.max_file_size_mb = 1;
+        config.save(&repo.config_path()).unwrap();
+        let repo = Repository::open(&repo.root).unwrap();
+        write(&repo, "big.bin", &vec![0u8; 1024 * 1024 + 512 * 1024]);
+
+        let error = commit(&repo, Vec::new()).unwrap_err();
+        match error {
+            FodeltaError::NothingToCommitSkipped { paths } => {
+                assert!(paths.contains("big.bin"), "{paths}");
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
     }
 
     #[test]

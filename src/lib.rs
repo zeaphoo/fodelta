@@ -81,6 +81,11 @@ pub enum FodeltaError {
     #[error("nothing to commit (working tree matches HEAD)")]
     NothingToCommit,
 
+    #[error(
+        "nothing to commit after skipping oversized file(s): {paths} (use '--allow-large-files' or name them explicitly)"
+    )]
+    NothingToCommitSkipped { paths: String },
+
     #[error("commit message must not be empty")]
     EmptyCommitMessage,
 

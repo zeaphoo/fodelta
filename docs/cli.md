@@ -65,17 +65,19 @@ fodelta commit -m "empty" --allow-empty
 - Without paths: a full snapshot; every untracked, non-ignored new file is included. With
   `--filter-ignored`, paths hidden by the strict filter are omitted from the new tree even when
   they were tracked in `HEAD`, so the next real commit drops them from the snapshot without
-  touching the worktree.
+  touching the worktree. Files above `core.max_file_size_mb` are skipped and reported on stderr
+  instead of failing the whole snapshot; a skipped modification to a tracked file keeps its
+  previous snapshot entry.
 - With paths: commit only those files or directory prefixes. Other changes stay in the worktree and
-  no persistent exclusion state is recorded.
+  no persistent exclusion state is recorded. Naming an exact file (`commit -- big.bin`) always
+  commits it regardless of size; a directory prefix follows the automatic size-skip rule.
 - An ignored untracked file is refused even when named explicitly; add a `!path` rule to
   `.gitignore` to track it.
 - The message must not be empty.
-- Files above `core.max_file_size_mb` need `--allow-large-files` or
-  `core.allow_large_files = true`. The limit applies to newly
-  written content; an unchanged tracked large file reuses its stored blob without needing the flag
-  again. `core.max_object_size_mb` is a separate safety ceiling for reading and writing any single
-  object.
+- `--allow-large-files` or `core.allow_large_files = true` includes files over the limit in
+  automatic commits too. Unchanged tracked large files reuse their stored blob without needing the
+  flag again. `core.max_object_size_mb` is a separate safety ceiling for reading and writing any
+  single object.
 
 A selective commit reports how many files it touched and how many changes remain.
 

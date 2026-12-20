@@ -1277,6 +1277,35 @@ fn cmd_commit(
     if outcome.remaining > 0 {
         println!(" {} change(s) remain uncommitted", outcome.remaining);
     }
+    if !outcome.skipped_large.is_empty() {
+        let total = outcome.skipped_large.len();
+        let sample: Vec<String> = outcome
+            .skipped_large
+            .iter()
+            .take(5)
+            .map(|entry| {
+                let mib = entry
+                    .size
+                    .saturating_add(1024 * 1024 - 1)
+                    .checked_div(1024 * 1024)
+                    .unwrap_or(0);
+                format!("{} ({mib} MiB)", path::display(&entry.path))
+            })
+            .collect();
+        let more = if total > sample.len() {
+            format!(" ... ({} more)", total - sample.len())
+        } else {
+            String::new()
+        };
+        eprintln!(
+            "fodelta: warning: skipped {total} file(s) over {} MiB: {}{more}",
+            repo.config.core.max_file_size_mb,
+            sample.join(", ")
+        );
+        eprintln!(
+            "fodelta: use '--allow-large-files' or name the files explicitly to include them"
+        );
+    }
     if !quiet && filter_ignored && !outcome.filtered.is_empty() {
         let total = outcome.filtered.len();
         let sample: Vec<String> = outcome
