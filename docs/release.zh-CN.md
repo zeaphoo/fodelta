@@ -11,6 +11,7 @@
 | macOS arm64 | `fodelta-<version>-aarch64-apple-darwin.tar.gz` |
 | macOS x86_64 | `fodelta-<version>-x86_64-apple-darwin.tar.gz` |
 | Windows x64 | `fodelta-<version>-x86_64-pc-windows-msvc.zip` |
+| Windows arm64 | `fodelta-<version>-aarch64-pc-windows-msvc.zip` |
 | 校验和 | `SHA256SUMS` |
 
 推送标签会自动构建并发布。也可以在 GitHub 的 **Actions → Release → Run workflow** 里填写
@@ -102,8 +103,8 @@ xattr -d com.apple.quarantine ./fodelta
 
 ## Windows
 
-当前只构建 zip，不签 Authenticode；用户首次运行可能出现 SmartScreen 提示。需要消除时再配置
-OV/EV 证书或 Azure Trusted Signing。
+当前构建 x64 与 arm64 的 zip，不签 Authenticode；用户首次运行可能出现 SmartScreen 提示。需要
+消除时再配置 OV/EV 证书或 Azure Trusted Signing。
 
 ## 与 pi-star 集成
 

@@ -142,35 +142,48 @@ jobs:
           if-no-files-found: error
 
   windows:
-    name: Windows x86_64
+    name: Windows ${{ matrix.arch }}
     needs: [verify, test]
-    runs-on: windows-latest
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.sha }}
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-msvc
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: windows-x86_64
+          key: windows-${{ matrix.arch }}
       - name: Build
-        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Smoke test
+        shell: pwsh
+        run: ./target/${{ matrix.target }}/release/fodelta.exe --version
       - name: Package
         shell: pwsh
         run: |
           $version = "${{ needs.verify.outputs.version }}"
-          $name = "fodelta-$version-x86_64-pc-windows-msvc"
+          $name = "fodelta-$version-${{ matrix.target }}"
           $dir = "dist/$name"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          Copy-Item "target/x86_64-pc-windows-msvc/release/fodelta.exe" "$dir/"
+          Copy-Item "target/${{ matrix.target }}/release/fodelta.exe" "$dir/"
           Copy-Item README.md, README.zh-CN.md, CHANGELOG.md, LICENSE $dir
           Copy-Item docs $dir -Recurse
           Compress-Archive -Path $dir -DestinationPath "dist/$name.zip" -Force
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-x86_64
+          name: windows-${{ matrix.arch }}
           path: dist/*.zip
           if-no-files-found: error
 

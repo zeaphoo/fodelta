@@ -44,8 +44,8 @@ Git 的替代品，而是给每个会话一条独立的检查点时间线，并�
 
 ### 预编译二进制
 
-每个 `v*` 版本都会发布 Linux（静态 musl）、macOS（签名并公证）和 Windows 二进制，以及
-`SHA256SUMS`。
+每个 `v*` 版本都会发布 Linux（静态 musl）、macOS（签名并公证）和 Windows（x64/arm64）二进制，
+以及 `SHA256SUMS`。
 
 Linux：
 
@@ -68,8 +68,9 @@ macOS 二进制已签名并公证。裸二进制无法携带 staple 票据，首
 xattr -d com.apple.quarantine ./fodelta
 ```
 
-Windows：解压 `fodelta-<version>-x86_64-pc-windows-msvc.zip`，把 `fodelta.exe` 放到 `PATH`。
-构建未做 Authenticode 签名，首次运行可能有 SmartScreen 提示。
+Windows：x64 解压 `fodelta-<version>-x86_64-pc-windows-msvc.zip`，arm64 解压
+`fodelta-<version>-aarch64-pc-windows-msvc.zip`，把 `fodelta.exe` 放到 `PATH`。构建未做
+Authenticode 签名，首次运行可能有 SmartScreen 提示。
 
 校验下载：
 

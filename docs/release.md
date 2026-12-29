@@ -11,6 +11,7 @@
 | macOS arm64 | `fodelta-<version>-aarch64-apple-darwin.tar.gz` |
 | macOS x86_64 | `fodelta-<version>-x86_64-apple-darwin.tar.gz` |
 | Windows x64 | `fodelta-<version>-x86_64-pc-windows-msvc.zip` |
+| Windows arm64 | `fodelta-<version>-aarch64-pc-windows-msvc.zip` |
 | Checksums | `SHA256SUMS` |
 
 Pushing a tag builds and publishes automatically. You can also open **Actions → Release → Run
@@ -106,8 +107,8 @@ additional Developer ID Installer certificate), or recommend Homebrew / `cargo i
 
 ## Windows
 
-The workflow builds a zip only and does not sign with Authenticode, so SmartScreen may warn on first
-launch. Configure an OV/EV certificate or Azure Trusted Signing later if needed.
+The workflow builds x64 and arm64 zips only and does not sign with Authenticode, so SmartScreen may
+warn on first launch. Configure an OV/EV certificate or Azure Trusted Signing later if needed.
 
 ## Integration with pi-star
 

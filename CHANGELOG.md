@@ -1,5 +1,19 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Windows ARM64 is now built and tested in CI, and releases publish an
+  `aarch64-pc-windows-msvc` zip alongside the Windows x64 build.
+
+### 中文
+
+**新增**
+
+- CI 现在会构建并测试 Windows ARM64，发布时也会在 Windows x64 之外提供
+  `aarch64-pc-windows-msvc` 压缩包。
+
 ## [0.6.0] - 2026-12-29
 
 ### Added

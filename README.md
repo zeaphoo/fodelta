@@ -52,7 +52,7 @@ See [Architecture](docs/architecture.md) for the object model, disk layout and i
 ### Prebuilt binaries
 
 Every `v*` release publishes Linux (static musl), macOS (signed and notarized) and Windows
-binaries plus `SHA256SUMS`.
+(x64/arm64) binaries plus `SHA256SUMS`.
 
 Linux:
 
@@ -75,8 +75,9 @@ first launch may need an online Gatekeeper check. If it is blocked, remove the q
 xattr -d com.apple.quarantine ./fodelta
 ```
 
-Windows: unzip `fodelta-<version>-x86_64-pc-windows-msvc.zip` and put `fodelta.exe` on `PATH`.
-The build is not Authenticode-signed, so SmartScreen may warn on first launch.
+Windows: unzip `fodelta-<version>-x86_64-pc-windows-msvc.zip` on x64 or
+`fodelta-<version>-aarch64-pc-windows-msvc.zip` on arm64, then put `fodelta.exe` on `PATH`. The
+build is not Authenticode-signed, so SmartScreen may warn on first launch.
 
 Verify downloads:
 
