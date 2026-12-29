@@ -14,6 +14,11 @@
   `$tf/`) are always skipped. Ignores that require repository metadata or a database, such as SVN
   properties, global Mercurial config, or Fossil settings, remain unsupported.
 
+### Fixed
+
+- `init` output and filtered-path reasons now use slash-separated paths on Windows, matching the
+  rest of the CLI output.
+
 ### 中文
 
 **新增**
@@ -26,6 +31,10 @@
   `.hg/`、`.svn/`、`.bzr/`、`_darcs/`、`CVS/`、`.jj/`、`.sl/`、`.pijul/`、`$tf/` 等元数据
   目录。需要解析仓库元数据或读取数据库的忽略方式（如 SVN 属性、全局 Mercurial 配置、Fossil
   设置）仍不支持。
+
+**修复**
+
+- Windows 下 `init` 输出与过滤路径原因现在统一使用斜杠分隔，与其余 CLI 输出一致。
 
 ## [0.5.0] - 2026-12-20
 
