@@ -1,13 +1,13 @@
 # ignore Specification
 
 ## Purpose
-定义 fodelta 如何依据项目内的 `.gitignore` 以及 Git 工作区中的其余忽略来源决定哪些文件不进入提交，并提供可解释的忽略诊断。
+定义 fodelta 如何依据项目内的 `.gitignore`、Git 工作区中的其余忽略来源以及常见 VCS 的文件式忽略文件决定哪些文件不进入提交，并提供可解释的忽略诊断。
 
 ## Requirements
 
 ### Requirement: 忽略来源
 
-系统 SHALL 读取仓库内各级 `.gitignore` 作为忽略规则来源。当仓库位于 Git 工作区内时，系统 SHALL 同时读取 Git 在该工作区生效的其余忽略来源：到工作区根目录为止的上层 `.gitignore`、`.git/info/exclude` 以及全局 Git 忽略文件，并保持与 Git 一致的优先级。系统 MUST NOT 读取 `.ignore`，也 MUST NOT 在 `.fodelta/` 下维护第二份 exclude 文件。系统 MUST NOT 自动修改 `.gitignore`，所有忽略规则只能由用户编辑。距离文件更近的 `.gitignore` MUST 优先于更远的规则；同一文件中后出现的规则 MUST 覆盖先出现的规则；被忽略的父目录下的文件 MUST 保持被忽略。
+系统 SHALL 读取仓库内各级 `.gitignore` 作为忽略规则来源。当仓库位于 Git 工作区内时，系统 SHALL 同时读取 Git 在该工作区生效的其余忽略来源：到工作区根目录为止的上层 `.gitignore`、`.git/info/exclude` 以及全局 Git 忽略文件，并保持与 Git 一致的优先级。系统 SHALL 默认读取仓库根目录常见的文件式 VCS 忽略文件（`.hgignore`、`.bzrignore`、`.boring`、`_darcs/prefs/boring`、`.p4ignore`、`.tfignore`、`.cvsignore`），并 MUST 将这些 VCS 的元数据目录作为内置排除跳过；需要解析仓库元数据或读取数据库的忽略规则可以不支持。系统 MUST NOT 读取 `.ignore`，也 MUST NOT 在 `.fodelta/` 下维护第二份 exclude 文件。系统 MUST NOT 自动修改 `.gitignore`，所有忽略规则只能由用户编辑。距离文件更近的 `.gitignore` MUST 优先于更远的规则；同一文件中后出现的规则 MUST 覆盖先出现的规则；被忽略的父目录下的文件 MUST 保持被忽略。
 
 #### Scenario: 嵌套规则覆盖父级
 
@@ -23,6 +23,16 @@
 
 - **WHEN** 仓库位于 Git 工作区内，`.git/info/exclude` 包含 `references/`，且 `references/a.txt` 未被提交
 - **THEN** `references/a.txt` 被忽略，不进入提交，`ignore check` 指出规则来自 `.git/info/exclude`
+
+#### Scenario: 默认读取常见 VCS 忽略文件
+
+- **WHEN** 仓库根目录存在 `.hgignore`、`.bzrignore`、`.boring`、`.p4ignore`、`.tfignore` 或 `.cvsignore`，其中有匹配未提交文件的规则
+- **THEN** 匹配文件被忽略，`ignore check` 指出规则来自对应忽略文件
+
+#### Scenario: 跳过 VCS 元数据目录
+
+- **WHEN** 工作区存在 `.hg/`、`.svn/`、`.bzr/`、`_darcs/`、`CVS/`、`.jj/`、`.sl/` 或 `.pijul/` 下的文件
+- **THEN** 这些文件不会进入提交，也不能被取反规则重新纳入
 
 #### Scenario: 不维护第二份忽略文件
 

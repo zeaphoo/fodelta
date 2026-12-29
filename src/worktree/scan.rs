@@ -11,7 +11,7 @@ use ignore::WalkBuilder;
 
 use crate::filter::{Filter, FilterReason};
 use crate::history::tree_map::TreeMap;
-use crate::ignore::{RuleMatch, RuleSet};
+use crate::ignore::{RuleMatch, RuleSet, is_vcs_metadata_os_str};
 use crate::odb::{MODE_SYMLINK, ObjectId, ObjectStore};
 use crate::repo::discover::DOT_DIR;
 use crate::util::path;
@@ -188,7 +188,7 @@ fn walk(
                 return true;
             }
             let name = entry.file_name();
-            if name == OsStr::new(DOT_DIR) || name == OsStr::new(".git") {
+            if name == OsStr::new(DOT_DIR) || is_vcs_metadata_os_str(name) {
                 return false;
             }
             if entry.file_type().is_some_and(|kind| kind.is_dir())

@@ -4,8 +4,8 @@
 
 fodelta 读取项目内的 `.gitignore`。当项目位于 Git 工作区内时，还会读取 Git 在该工作区生效的
 其余忽略来源：Git 工作区根目录到项目之间的上层 `.gitignore`、`.git/info/exclude` 以及全局 Git
-忽略文件（`core.excludesFile` 或 XDG 默认位置）。它不读取 `.ignore`，也不维护
-`.fodelta/info/exclude`。
+忽略文件（`core.excludesFile` 或 XDG 默认位置）。默认还会读取其他常见 VCS 的文件式忽略规则。
+它不读取 `.ignore`，也不维护 `.fodelta/info/exclude`。
 
 ## 规则来源与优先级
 
@@ -13,6 +13,16 @@ fodelta 读取项目内的 `.gitignore`。当项目位于 Git 工作区内时，
 - 位于 Git 工作区内时：上层 `.gitignore`、`.git/info/exclude`、全局 Git 忽略文件也会生效，
   优先级与 Git 一致（更近的 `.gitignore` 高于本地 exclude，后者高于全局忽略）；项目外的上层
   `.gitignore` 同样适用。
+- 仓库根目录存在以下常见 VCS 的文件式忽略规则时默认生效：
+  - Mercurial `.hgignore`：支持 `glob`、`rootglob`、`regexp`，以及 `syntax:`、`glob:`、
+    `rootglob:`、`re:` 写法；不加载 `include:` / `subinclude:`。
+  - Bazaar `.bzrignore`：glob 模式、`!` 取反和 `RE:` 正则表达式。
+  - Darcs `.boring` 与 `_darcs/prefs/boring`：正则表达式。
+  - Perforce `.p4ignore`：支持把 `...` 当作递归通配符。
+  - TFVC `.tfignore`：接受 `\` 作为路径分隔符，支持 `!` 取反。
+  - CVS `.cvsignore`：以空白分隔的文件名模式。
+- 以下 VCS 元数据目录始终跳过：`.hg/`、`.svn/`、`.bzr/`、`_darcs/`、`CVS/`、`.jj/`、
+  `.sl/`、`.pijul/`、`$tf/`、`.mtn/`。
 - 距离文件更近的 `.gitignore` 优先；同一文件中后出现的规则覆盖先出现的规则。
 - 被忽略的父目录不会被继续遍历，因此其子目录中的 `.gitignore` 无法重新纳入该目录下的文件。
 - `.gitignore` 本身是普通文件，默认会被提交；如果不想提交它，需要另行忽略。
@@ -98,13 +108,17 @@ fodelta ignore check src/main.rs    # 输出 not ignored
 ```
 
 `ignore check` 会输出命中的模式与来源文件。`ignore add` 不存在：忽略规则由用户编辑 `.gitignore`
-（或对应来源的 Git 忽略文件）。
+或对应的 VCS 忽略文件。
 
-## 与 git 的差异
+## 差异与限制
 
 - 不读取 `.ignore` 作为忽略来源。
+- 需要解析仓库元数据或读取数据库的忽略方式不支持：SVN 属性（`svn:ignore`）、全局 Mercurial
+  配置、Fossil `ignore-glob` 设置，以及 Mercurial 的 `include:` / `subinclude:` 指令；但这些
+  VCS 的元数据目录仍会跳过。
+- Mercurial 正则以 Rust 正则语法解析，不保证支持 Python 正则的全部特性。
 - `init` 会把 `.fodelta/` 写进 Git 的本地 exclude（默认 `.git/info/exclude`，
   `--gitignore` 改为 `<root>/.gitignore`，`--no-git-exclude` 完全不写），避免 `.fodelta/`
   出现在 `git status` 或 `git add -A` 中；fodelta 自己也会读取该本地 exclude。
 - 不支持 `git add -f`；用 `.gitignore` 中的 `!path` 表达显式纳入。
-- 内置排除 `.fodelta/`、`.git/` 与嵌套 fodelta 仓库，不能被取反。
+- 内置排除 `.fodelta/`、各类 VCS 元数据目录与嵌套 fodelta 仓库，不能被取反。

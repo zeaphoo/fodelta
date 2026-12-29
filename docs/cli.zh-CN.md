@@ -222,7 +222,7 @@ fodelta ignore list
 fodelta ignore check target/debug/app
 ```
 
-只看项目内的 `.gitignore`。详见 [ignore.zh-CN.md](ignore.zh-CN.md)。
+忽略规则来自项目内的各类 VCS 忽略文件（Git、Mercurial、Bazaar、Darcs、Perforce、TFVC、CVS）。详见 [ignore.zh-CN.md](ignore.zh-CN.md)。
 
 ## config
 

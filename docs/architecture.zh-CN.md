@@ -42,10 +42,11 @@
 - 带路径：以父树为基底，只替换选中路径的工作区状态；未选中路径保持父提交内容。显式指定具体
   文件路径会忽略大小限制，目录前缀仍会跳过超限文件。
 - 忽略规则来自各级 `.gitignore`，当仓库位于 Git 工作区内时还会读取 Git 本地 exclude、全局
-  忽略文件和上层 `.gitignore`；默认已提交文件优先于后续忽略规则，`--filter-ignored` 则启用
-  严格快照视图，让它们继续隐藏，并默认跳过常见构建/缓存产物（显式取反或 Git 跟踪除外）。
-  `init` 会把 `.fodelta/` 追加到 Git 的本地 exclude（或 `.gitignore`）避免污染 Git 工作区，
-  fodelta 自己也读取该本地 exclude。
+  忽略文件和上层 `.gitignore`；同时默认读取仓库根目录常见的文件式 VCS 忽略文件（Mercurial、
+  Bazaar、Darcs、Perforce、TFVC、CVS），并始终跳过这些 VCS 的元数据目录。默认已提交文件优先
+  于后续忽略规则，`--filter-ignored` 则启用严格快照视图，让它们继续隐藏，并默认跳过常见构建/
+  缓存产物（显式取反或 Git 跟踪除外）。`init` 会把 `.fodelta/` 追加到 Git 的本地 exclude
+  （或 `.gitignore`）避免污染 Git 工作区，fodelta 自己也读取该本地 exclude。
 - 结果树与父树相同则拒绝，`--allow-empty` 除外。
 
 ## 状态与 diff

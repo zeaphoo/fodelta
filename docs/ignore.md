@@ -5,7 +5,8 @@
 fodelta reads `.gitignore` files inside the project. When the project sits inside a Git work tree,
 it also reads the other ignore sources Git applies there: parent `.gitignore` files up to the work
 tree root, `.git/info/exclude`, and the global Git ignore (`core.excludesFile` or the XDG default).
-It does not read `.ignore` files and does not maintain `.fodelta/info/exclude`.
+It also honors common file-based ignore files from other VCSs by default. It does not read `.ignore`
+files and does not maintain `.fodelta/info/exclude`.
 
 ## Sources and precedence
 
@@ -13,6 +14,16 @@ It does not read `.ignore` files and does not maintain `.fodelta/info/exclude`.
 - Inside a Git work tree: parent `.gitignore` files, `.git/info/exclude`, and the global Git ignore,
   in that order of precedence (a closer `.gitignore` wins over local exclude, which wins over
   global). Parent `.gitignore` files outside the project still apply.
+- Common file-based VCS ignore files at the repository root when present:
+  - Mercurial `.hgignore` — `glob`, `rootglob`, and `regexp` patterns, including `syntax:` and
+    `glob:` / `rootglob:` / `re:` forms; `include:` / `subinclude:` are not loaded.
+  - Bazaar `.bzrignore` — glob patterns, `!` negations, and `RE:` regular expressions.
+  - Darcs `.boring` and `_darcs/prefs/boring` — regular expressions.
+  - Perforce `.p4ignore` — with `...` treated as a recursive wildcard.
+  - TFVC `.tfignore` — with `\` accepted as a path separator and `!` negations.
+  - CVS `.cvsignore` — whitespace-separated filename patterns.
+- VCS metadata directories are always skipped: `.hg/`, `.svn/`, `.bzr/`, `_darcs/`, `CVS/`,
+  `.jj/`, `.sl/`, `.pijul/`, `$tf/`, and `.mtn/`.
 - The closest `.gitignore` wins; within one file, later rules override earlier ones.
 - An ignored parent directory is never descended into, so a nested `.gitignore` cannot re-include
   files below an excluded directory.
@@ -103,14 +114,18 @@ fodelta ignore check src/main.rs    # prints "not ignored"
 ```
 
 `ignore check` prints the matching pattern and its source file. There is no `ignore add`: rules are
-edited in `.gitignore` (or the Git ignore source that owns them).
+edited in `.gitignore` or the VCS ignore file that owns them.
 
-## Differences from Git
+## Differences and limitations
 
 - fodelta does not read `.ignore` files.
+- Ignore sources that require repository metadata or a database are not supported: SVN properties
+  (`svn:ignore`), global Mercurial configuration, Fossil `ignore-glob` settings, and Mercurial
+  `include:` / `subinclude:` directives. Their repository metadata directories are still skipped.
+- Mercurial regex patterns use Rust's regular-expression syntax rather than Python's full syntax.
 - `init` writes `.fodelta/` to Git's local exclude by default (`.git/info/exclude`; `--gitignore`
   uses `<root>/.gitignore`, and `--no-git-exclude` writes nothing) so `.fodelta/` does not appear in
   `git status` or `git add -A`; fodelta also reads that local exclude.
 - There is no `git add -f`; use a `!path` rule in `.gitignore`.
-- `.fodelta/`, `.git/` and nested fodelta repositories are always excluded and cannot be
-  re-included.
+- `.fodelta/`, VCS metadata directories, and nested fodelta repositories are always excluded and
+  cannot be re-included.

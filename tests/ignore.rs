@@ -225,3 +225,88 @@ fn parent_gitignore_applies_when_fodelta_lives_below_a_git_worktree() {
         Some(0)
     );
 }
+
+#[test]
+fn common_vcs_ignore_files_and_metadata_are_honored_by_default() {
+    let repo = TestRepo::new();
+    assert_ok(&run(&repo, &["init"]));
+    repo.write(".hgignore", b"syntax: glob\n*.pyc\n");
+    repo.write(".bzrignore", b"*.o\n");
+    repo.write(".boring", b"\\.hi$\n");
+    repo.write(".p4ignore", b"gen/...\n");
+    repo.write(".tfignore", b"\\*.dll\n");
+    repo.write(".cvsignore", b"*.bak\n");
+
+    repo.write("src/a.pyc", b"x");
+    repo.write("src/b.o", b"x");
+    repo.write("src/c.hi", b"x");
+    repo.write("gen/deep/out.txt", b"x");
+    repo.write("top.dll", b"x");
+    repo.write("src/old.bak", b"x");
+    repo.write(".hg/store/data", b"x");
+    repo.write(".svn/entries", b"x");
+    repo.write("CVS/Root", b"x");
+    repo.write("keep.txt", b"keep");
+
+    let status = run(&repo, &["status"]);
+    assert_ok(&status);
+    let text = stdout(&status);
+    for hidden in [
+        "src/a.pyc",
+        "src/b.o",
+        "src/c.hi",
+        "gen/deep/out.txt",
+        "top.dll",
+        "src/old.bak",
+        ".hg/",
+        ".svn/",
+        "CVS/",
+    ] {
+        assert!(!text.contains(hidden), "{hidden} leaked:\n{text}");
+    }
+    assert!(text.contains("keep.txt"), "{text}");
+
+    let check = run(&repo, &["ignore", "check", "src/a.pyc"]);
+    assert_ok(&check);
+    let text = stdout(&check);
+    assert!(text.contains("ignored"), "{text}");
+    assert!(text.contains("pattern: *.pyc"), "{text}");
+    assert!(text.contains("source: .hgignore"), "{text}");
+
+    let list = run(&repo, &["ignore", "list"]);
+    assert_ok(&list);
+    let text = stdout(&list);
+    for source in [
+        ".hgignore:",
+        ".bzrignore:",
+        ".boring:",
+        ".p4ignore:",
+        ".tfignore:",
+        ".cvsignore:",
+    ] {
+        assert!(text.contains(source), "missing {source}:\n{text}");
+    }
+
+    assert_ok(&run(&repo, &["commit", "-m", "snapshot"]));
+    for hidden in [
+        "HEAD:src/a.pyc",
+        "HEAD:src/b.o",
+        "HEAD:src/c.hi",
+        "HEAD:gen/deep/out.txt",
+        "HEAD:top.dll",
+        "HEAD:src/old.bak",
+        "HEAD:.hg/store/data",
+        "HEAD:.svn/entries",
+        "HEAD:CVS/Root",
+    ] {
+        assert_eq!(
+            run(&repo, &["show", hidden]).status.code(),
+            Some(2),
+            "{hidden}"
+        );
+    }
+    assert_eq!(
+        run(&repo, &["show", "HEAD:keep.txt"]).status.code(),
+        Some(0)
+    );
+}

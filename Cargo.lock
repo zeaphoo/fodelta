@@ -499,6 +499,7 @@ dependencies = [
  "predicates",
  "proptest",
  "rayon",
+ "regex",
  "serde",
  "similar",
  "tempfile",

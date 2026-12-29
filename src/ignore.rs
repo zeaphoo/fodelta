@@ -1,10 +1,13 @@
-//! Gitignore-style ignore rules and diagnostics.
+//! VCS ignore rules and diagnostics.
 //!
 //! Rules come from `.gitignore` files in the repository. When the repository
 //! lives inside a Git work tree, fodelta also reads the Git sources that apply
 //! there: parent `.gitignore` files up to the work tree root,
-//! `.git/info/exclude`, and the global Git ignore file. Scanning uses the same
-//! resolver as [`check`] so diagnostics always match what a commit skips.
+//! `.git/info/exclude`, and the global Git ignore file. Common file-based
+//! ignore files from other VCSs (`.hgignore`, `.bzrignore`, `.boring`,
+//! `.p4ignore`, `.tfignore`, `.cvsignore`) are supported as well. Scanning uses
+//! the same resolver as [`check`] so diagnostics always match what a commit
+//! skips.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -18,6 +21,33 @@ use crate::repo::git_exclude;
 use crate::util::path;
 use crate::worktree::scan;
 use crate::{FodeltaError, Result};
+
+mod vcs;
+
+const VCS_IGNORE_FILES: &[(&str, vcs::VcsKind)] = &[
+    (".hgignore", vcs::VcsKind::Mercurial),
+    (".bzrignore", vcs::VcsKind::Bazaar),
+    (".boring", vcs::VcsKind::Darcs),
+    ("_darcs/prefs/boring", vcs::VcsKind::Darcs),
+    (".p4ignore", vcs::VcsKind::Perforce),
+    (".tfignore", vcs::VcsKind::Tfvc),
+    (".cvsignore", vcs::VcsKind::Cvs),
+];
+
+const VCS_METADATA_NAMES: &[&[u8]] = &[
+    b".fodelta",
+    b".git",
+    b".hg",
+    b".svn",
+    b".bzr",
+    b"_darcs",
+    b"CVS",
+    b".jj",
+    b".sl",
+    b".pijul",
+    b"$tf",
+    b".mtn",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IgnoreVerdict {
@@ -36,6 +66,13 @@ pub(crate) enum RuleMatch {
 }
 
 #[derive(Debug, Clone)]
+struct VcsSource {
+    path: PathBuf,
+    display: PathBuf,
+    kind: vcs::VcsKind,
+}
+
+#[derive(Debug, Clone)]
 struct GitSources {
     worktree_root: PathBuf,
     /// Repository root relative to the Git work tree root, as `/` bytes.
@@ -49,7 +86,9 @@ struct GitSources {
 pub(crate) struct RuleSet {
     root: PathBuf,
     git: Option<GitSources>,
+    vcs: Vec<VcsSource>,
     matchers: Arc<Mutex<BTreeMap<PathBuf, Option<Gitignore>>>>,
+    vcs_matchers: Arc<Mutex<BTreeMap<PathBuf, Option<vcs::Matcher>>>>,
 }
 
 impl RuleSet {
@@ -67,10 +106,23 @@ impl RuleSet {
                 global_path,
             })
         });
+        let vcs = VCS_IGNORE_FILES
+            .iter()
+            .filter_map(|(relative, kind)| {
+                let path = root.join(relative);
+                path.is_file().then(|| VcsSource {
+                    path,
+                    display: PathBuf::from(relative),
+                    kind: *kind,
+                })
+            })
+            .collect();
         Self {
             root: root.to_path_buf(),
             git,
+            vcs,
             matchers: Arc::new(Mutex::new(BTreeMap::new())),
+            vcs_matchers: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -103,45 +155,91 @@ impl RuleSet {
             return Ok(decision);
         }
 
-        let Some(git) = self.git.as_ref() else {
-            return Ok(RuleMatch::None);
-        };
-
-        // A fodelta repository can live below the Git work tree root. Parent
-        // .gitignore files above it still apply in Git.
-        let full_relative = join_relative(&git.prefix, relative);
-        if !git.prefix.is_empty() {
-            let mut ancestor = git.prefix.as_slice();
-            while let Some(index) = ancestor.iter().rposition(|byte| *byte == b'/') {
-                ancestor = &ancestor[..index];
+        if let Some(git) = self.git.as_ref() {
+            // A fodelta repository can live below the Git work tree root. Parent
+            // .gitignore files above it still apply in Git.
+            let full_relative = join_relative(&git.prefix, relative);
+            if !git.prefix.is_empty() {
+                let mut ancestor = git.prefix.as_slice();
+                while let Some(index) = ancestor.iter().rposition(|byte| *byte == b'/') {
+                    ancestor = &ancestor[..index];
+                    if let Some(decision) =
+                        self.check_parent_gitignore(git, ancestor, &full_relative, is_dir)?
+                    {
+                        return Ok(decision);
+                    }
+                }
                 if let Some(decision) =
-                    self.check_parent_gitignore(git, ancestor, &full_relative, is_dir)?
+                    self.check_parent_gitignore(git, b"", &full_relative, is_dir)?
                 {
                     return Ok(decision);
                 }
             }
-            if let Some(decision) = self.check_parent_gitignore(git, b"", &full_relative, is_dir)? {
+
+            if let Some(decision) = self.match_file(
+                &git.exclude_path,
+                &git.worktree_root,
+                &full_relative,
+                is_dir,
+            )? {
+                return Ok(decision);
+            }
+
+            if let Some(global) = git.global_path.as_ref()
+                && let Some(decision) =
+                    self.match_file(global, &git.worktree_root, &full_relative, is_dir)?
+            {
                 return Ok(decision);
             }
         }
 
-        if let Some(decision) = self.match_file(
-            &git.exclude_path,
-            &git.worktree_root,
-            &full_relative,
-            is_dir,
-        )? {
-            return Ok(decision);
-        }
-
-        if let Some(global) = git.global_path.as_ref()
-            && let Some(decision) =
-                self.match_file(global, &git.worktree_root, &full_relative, is_dir)?
-        {
-            return Ok(decision);
+        for source in &self.vcs {
+            if let Some(decision) = self.match_vcs(source, relative, is_dir)? {
+                return Ok(decision);
+            }
         }
 
         Ok(RuleMatch::None)
+    }
+
+    fn match_vcs(
+        &self,
+        source: &VcsSource,
+        relative: &[u8],
+        is_dir: bool,
+    ) -> Result<Option<RuleMatch>> {
+        let Some(matcher) = self.vcs_matcher(source)? else {
+            return Ok(None);
+        };
+        let decision = match matcher.matches(relative, is_dir) {
+            Some(vcs::Hit::Ignore { pattern }) => RuleMatch::Ignore {
+                source: source.display.clone(),
+                pattern,
+            },
+            Some(vcs::Hit::Whitelist { pattern }) => RuleMatch::Whitelist {
+                source: source.display.clone(),
+                pattern,
+            },
+            None => return Ok(None),
+        };
+        Ok(Some(decision))
+    }
+
+    fn vcs_matcher(&self, source: &VcsSource) -> Result<Option<vcs::Matcher>> {
+        let mut cache = self
+            .vcs_matchers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(cached) = cache.get(&source.path) {
+            return Ok(cached.clone());
+        }
+        if !source.path.is_file() {
+            cache.insert(source.path.clone(), None);
+            return Ok(None);
+        }
+        let matcher = vcs::Matcher::build(source.kind, &source.path, &self.root)?;
+        cache.insert(source.path.clone(), Some(matcher.clone()));
+        Ok(Some(matcher))
     }
 
     fn gitignore_chain(
@@ -239,11 +337,7 @@ impl RuleSet {
                 },
                 Match::None => return Ok(None),
             };
-        if matches!(decision, RuleMatch::None) {
-            Ok(None)
-        } else {
-            Ok(Some(decision))
-        }
+        Ok(Some(decision))
     }
 
     fn matcher(&self, ignore_file: &Path, matcher_root: &Path) -> Result<Option<Gitignore>> {
@@ -279,31 +373,31 @@ impl RuleSet {
     }
 
     fn extra_files(&self) -> Vec<PathBuf> {
-        let Some(git) = self.git.as_ref() else {
-            return Vec::new();
-        };
         let mut files = Vec::new();
-        if !git.prefix.is_empty() {
-            let mut ancestor = git.prefix.as_slice();
-            let mut ancestors = Vec::new();
-            while let Some(index) = ancestor.iter().rposition(|byte| *byte == b'/') {
-                ancestor = &ancestor[..index];
-                ancestors.push(ancestor.to_vec());
-            }
-            ancestors.push(Vec::new());
-            for ancestor in ancestors {
-                let file = path::join(&git.worktree_root, &ancestor).join(".gitignore");
-                if file.is_file() {
-                    files.push(self.source_path(&file));
+        if let Some(git) = self.git.as_ref() {
+            if !git.prefix.is_empty() {
+                let mut ancestor = git.prefix.as_slice();
+                let mut ancestors = Vec::new();
+                while let Some(index) = ancestor.iter().rposition(|byte| *byte == b'/') {
+                    ancestor = &ancestor[..index];
+                    ancestors.push(ancestor.to_vec());
+                }
+                ancestors.push(Vec::new());
+                for ancestor in ancestors {
+                    let file = path::join(&git.worktree_root, &ancestor).join(".gitignore");
+                    if file.is_file() {
+                        files.push(self.source_path(&file));
+                    }
                 }
             }
+            if git.exclude_path.is_file() {
+                files.push(self.source_path(&git.exclude_path));
+            }
+            if let Some(global) = git.global_path.as_ref() {
+                files.push(self.source_path(global));
+            }
         }
-        if git.exclude_path.is_file() {
-            files.push(self.source_path(&git.exclude_path));
-        }
-        if let Some(global) = git.global_path.as_ref() {
-            files.push(self.source_path(global));
-        }
+        files.extend(self.vcs.iter().map(|source| source.display.clone()));
         files
     }
 }
@@ -370,14 +464,25 @@ fn not_ignored() -> IgnoreVerdict {
     }
 }
 
+pub(crate) fn is_vcs_metadata_name(name: &[u8]) -> bool {
+    VCS_METADATA_NAMES.contains(&name)
+}
+
+pub(crate) fn is_vcs_metadata_os_str(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|name| is_vcs_metadata_name(name.as_bytes()))
+}
+
 pub(crate) fn builtin_reason(root: &Path, relative: &[u8]) -> Option<String> {
-    let first = relative.split(|byte| *byte == b'/').next()?;
-    if first == b".fodelta" || first == b".git" {
+    let components: Vec<&[u8]> = relative.split(|byte| *byte == b'/').collect();
+    if components
+        .iter()
+        .any(|component| is_vcs_metadata_name(component))
+    {
         return Some("built-in repository directory".to_string());
     }
     // A nested repository is skipped entirely.
     let mut current = root.to_path_buf();
-    let components: Vec<&[u8]> = relative.split(|byte| *byte == b'/').collect();
     for component in components.iter().take(components.len().saturating_sub(1)) {
         current = current.join(path::bytes_to_path(component));
         if current.join(".fodelta").is_dir() {
@@ -491,6 +596,116 @@ mod tests {
         let verdict = check(dir.path(), b".fodelta/HEAD").unwrap();
         assert!(verdict.ignored);
         assert!(verdict.builtin);
+    }
+
+    #[test]
+    fn reads_mercurial_glob_and_regexp_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            ".hgignore",
+            b"syntax: glob\n*.pyc\nbuild/\nrootglob:*.c\nsyntax: regexp\n^out/\n\\.log$\n",
+        );
+
+        assert_eq!(
+            check(dir.path(), b"src/mod.pyc")
+                .unwrap()
+                .pattern
+                .as_deref(),
+            Some("*.pyc")
+        );
+        assert_eq!(
+            check(dir.path(), b"build/debug/x")
+                .unwrap()
+                .pattern
+                .as_deref(),
+            Some("build/")
+        );
+        assert!(check(dir.path(), b"top.c").unwrap().ignored);
+        assert!(!check(dir.path(), b"src/other.c").unwrap().ignored);
+        assert!(check(dir.path(), b"out/file").unwrap().ignored);
+        assert!(check(dir.path(), b"logs/app.log").unwrap().ignored);
+    }
+
+    #[test]
+    fn reads_bazaar_glob_negation_and_regexp_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            ".bzrignore",
+            b"*.o\n!keep.o\nbuild/\nRE:^gen/.*\\.tmp$\n",
+        );
+
+        let verdict = check(dir.path(), b"src/x.o").unwrap();
+        assert!(verdict.ignored);
+        assert_eq!(verdict.source, Some(PathBuf::from(".bzrignore")));
+        assert!(!check(dir.path(), b"keep.o").unwrap().ignored);
+        assert!(check(dir.path(), b"build/x").unwrap().ignored);
+        assert!(check(dir.path(), b"gen/a.tmp").unwrap().ignored);
+    }
+
+    #[test]
+    fn reads_darcs_boring_regexp_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), ".boring", b"\\.hi$\n^dist/\n");
+
+        assert!(check(dir.path(), b"src/Foo.hi").unwrap().ignored);
+        assert!(check(dir.path(), b"dist/x").unwrap().ignored);
+        assert!(!check(dir.path(), b"src/Foo.rs").unwrap().ignored);
+    }
+
+    #[test]
+    fn reads_perforce_p4ignore_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), ".p4ignore", b"*.log\ngen/...\n");
+
+        assert!(check(dir.path(), b"logs/a.log").unwrap().ignored);
+        assert!(check(dir.path(), b"gen/a/b.txt").unwrap().ignored);
+        assert!(!check(dir.path(), b"src/main.rs").unwrap().ignored);
+    }
+
+    #[test]
+    fn reads_tfvc_tfignore_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            ".tfignore",
+            b"\\*.dll\nbin\\Debug\\\n!keep.dll\n",
+        );
+
+        assert!(check(dir.path(), b"top.dll").unwrap().ignored);
+        assert!(!check(dir.path(), b"sub/top.dll").unwrap().ignored);
+        assert!(check(dir.path(), b"bin/Debug/app.dll").unwrap().ignored);
+        assert!(!check(dir.path(), b"keep.dll").unwrap().ignored);
+    }
+
+    #[test]
+    fn reads_cvs_cvsignore_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), ".cvsignore", b"*.o core build\n");
+
+        assert!(check(dir.path(), b"src/x.o").unwrap().ignored);
+        assert!(check(dir.path(), b"core").unwrap().ignored);
+        assert!(check(dir.path(), b"build/x").unwrap().ignored);
+        assert!(!check(dir.path(), b"src/main.rs").unwrap().ignored);
+    }
+
+    #[test]
+    fn builtin_vcs_metadata_directories_are_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        for path in [
+            b".hg/store/data".as_slice(),
+            b".svn/entries".as_slice(),
+            b".bzr/checkout".as_slice(),
+            b"_darcs/prefs/boring".as_slice(),
+            b"CVS/Root".as_slice(),
+            b".jj/repo".as_slice(),
+            b".sl/store".as_slice(),
+            b".pijul/config".as_slice(),
+        ] {
+            let verdict = check(dir.path(), path).unwrap();
+            assert!(verdict.ignored && verdict.builtin, "{path:?}");
+        }
     }
 
     #[test]

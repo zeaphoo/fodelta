@@ -20,8 +20,9 @@ Git-compatible diff view, so the same UI can review both.
   detection, whitespace filters, NUL-separated raw paths (`-z`) and bounded output.
 - **Nothing gets lost** — automatic safety snapshots before overwriting, append-only rollback,
   `fsck` and `gc`.
-- **Git-inspired, minus the ceremony** — reuses `.gitignore` and Git's local/global excludes, drops
-  the index, branches and merges. `init` also keeps `.fodelta/` out of a Git checkout.
+- **Git-inspired, minus the ceremony** — reuses `.gitignore`, Git's local/global excludes, and
+  common VCS ignore files (Mercurial, Bazaar, Darcs, Perforce, TFVC, CVS), drops the index,
+  branches and merges. `init` also keeps `.fodelta/` out of a Git checkout.
 - **Symlinks the way Git does them** — `core.symlinks` chooses real links or plain target files,
   and checkpoints never silently degrade one into the other.
 - **One Rust binary** — content addressing, compression and diffing with no external commands.
@@ -35,9 +36,10 @@ Git-compatible diff view, so the same UI can review both.
 - **No index** — `commit` scans the working tree. `commit -- <path>` is a one-shot selection, not a
   persistent staging area.
 - **Worktree scan** — Git ignore semantics, including `.git/info/exclude` and global excludes
-  inside a Git work tree; tracked files win over later ignore rules (or use `--filter-ignored` for
-  an automated snapshot view where ignored paths always stay out), symlinks and executable bits,
-  and a stat cache with a racy-timestamp guard.
+  inside a Git work tree, plus file-based ignore files from other common VCSs; tracked files win
+  over later ignore rules (or use `--filter-ignored` for an automated snapshot view where ignored
+  paths always stay out), symlinks and executable bits, and a stat cache with a racy-timestamp
+  guard.
 - **Diff engine** — tree comparison with rename detection, Git-style unified patches,
   Myers/Patience/Histogram algorithms, whitespace filters and a Git-compatible binary heuristic.
 - **Safety and reliability** — atomic reference updates, a process lock, safety snapshots before

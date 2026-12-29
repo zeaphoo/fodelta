@@ -17,8 +17,9 @@ Git 的替代品，而是给每个会话一条独立的检查点时间线，并�
 - **看清变更**：工作区↔HEAD、工作区↔版本、版本↔版本；Git 风格补丁、重命名检测、空白过滤、
   NUL 分隔原始路径（`-z`）和输出上限。
 - **不会丢东西**：覆盖前自动安全快照，回退只追加，提供 `fsck` 与 `gc`。
-- **参考 Git，去掉仪式感**：复用 `.gitignore` 与 Git 的本地/全局忽略规则，不要 index、分支与
-  合并；`init` 还会避免 `.fodelta/` 污染 Git 工作区。
+- **参考 Git，去掉仪式感**：复用 `.gitignore`、Git 的本地/全局忽略规则，以及 Mercurial、Bazaar、
+  Darcs、Perforce、TFVC、CVS 等常见 VCS 的忽略文件；不要 index、分支与合并；`init` 还会避免
+  `.fodelta/` 污染 Git 工作区。
 - **符号链接与 Git 对齐**：`core.symlinks` 决定落盘为真实链接还是目标文本文件，打点不会悄悄
   把一种退化成另一种。
 - **单个 Rust 二进制**：内容寻址、压缩与 diff 都不依赖外部命令。
@@ -30,9 +31,9 @@ Git 的替代品，而是给每个会话一条独立的检查点时间线，并�
   追加新提交，不改写历史。
 - **没有暂存区**：`commit` 扫描工作区；`commit -- <path>` 是一次性的路径选择，不是持久化
   暂存状态。
-- **工作区扫描**：Git 忽略语义，在 Git 工作区内也会读取 `.git/info/exclude` 与全局忽略；
-  已提交文件优先于后续忽略规则（自动打点可用 `--filter-ignored` 让被忽略路径始终不进入快照）、
-  符号链接与可执行位、带 racy 时间保护的 stat-cache。
+- **工作区扫描**：Git 忽略语义，在 Git 工作区内也会读取 `.git/info/exclude` 与全局忽略，并支持
+  其他常见 VCS 的文件式忽略规则；已提交文件优先于后续忽略规则（自动打点可用 `--filter-ignored`
+  让被忽略路径始终不进入快照）、符号链接与可执行位、带 racy 时间保护的 stat-cache。
 - **Diff 引擎**：树比较 + 重命名检测、Git 风格 unified patch、Myers/Patience/Histogram、
   空白过滤，以及与 Git 一致的二进制判定。
 - **安全与可靠性**：原子引用更新、进程锁、破坏性操作前的 safety 快照、`fsck`/`gc`。

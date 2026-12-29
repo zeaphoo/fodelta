@@ -246,7 +246,7 @@ fodelta ignore list
 fodelta ignore check target/debug/app
 ```
 
-Only the project's `.gitignore` files are read. See [ignore.md](ignore.md).
+Ignore rules come from the project's VCS ignore files (Git, Mercurial, Bazaar, Darcs, Perforce, TFVC, CVS). See [ignore.md](ignore.md).
 
 ## config
 

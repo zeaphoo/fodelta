@@ -8,6 +8,11 @@
   file, and parent `.gitignore` files, so files Git already excludes no longer pile up in fodelta
   snapshots. Paths tracked before such a rule existed can be removed from future snapshots with
   `--filter-ignored`.
+- Common file-based VCS ignore files are honored by default: Mercurial `.hgignore`, Bazaar
+  `.bzrignore`, Darcs `.boring`, Perforce `.p4ignore`, TFVC `.tfignore`, and CVS `.cvsignore`.
+  VCS metadata directories (`.hg/`, `.svn/`, `.bzr/`, `_darcs/`, `CVS/`, `.jj/`, `.sl/`, `.pijul/`,
+  `$tf/`) are always skipped. Ignores that require repository metadata or a database, such as SVN
+  properties, global Mercurial config, or Fossil settings, remain unsupported.
 
 ### 中文
 
@@ -16,6 +21,11 @@
 - 位于 Git 工作区内的仓库现在也会读取 `.git/info/exclude`、全局 Git 忽略文件以及上层
   `.gitignore`，Git 已排除的大量文件不再被 fodelta 扫描和追踪；之前已提交的忽略路径可用
   `--filter-ignored` 从新快照中移除。
+- 默认支持常见的文件式 VCS 忽略文件：Mercurial `.hgignore`、Bazaar `.bzrignore`、Darcs
+  `.boring`、Perforce `.p4ignore`、TFVC `.tfignore` 和 CVS `.cvsignore`；同时始终跳过
+  `.hg/`、`.svn/`、`.bzr/`、`_darcs/`、`CVS/`、`.jj/`、`.sl/`、`.pijul/`、`$tf/` 等元数据
+  目录。需要解析仓库元数据或读取数据库的忽略方式（如 SVN 属性、全局 Mercurial 配置、Fossil
+  设置）仍不支持。
 
 ## [0.5.0] - 2026-12-20
 
