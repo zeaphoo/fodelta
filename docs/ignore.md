@@ -2,14 +2,20 @@
 
 **English** · [简体中文](ignore.zh-CN.md)
 
-fodelta reads only `.gitignore` files inside the project. It does not maintain
-`.fodelta/info/exclude`, and does not read `.ignore`, `.git/info/exclude` or a global Git ignore
-file.
+fodelta reads `.gitignore` files inside the project. When the project sits inside a Git work tree,
+it also reads the other ignore sources Git applies there: parent `.gitignore` files up to the work
+tree root, `.git/info/exclude`, and the global Git ignore (`core.excludesFile` or the XDG default).
+It does not read `.ignore` files and does not maintain `.fodelta/info/exclude`.
 
 ## Sources and precedence
 
 - Every `.gitignore` in the repository; rules are relative to the file's directory.
+- Inside a Git work tree: parent `.gitignore` files, `.git/info/exclude`, and the global Git ignore,
+  in that order of precedence (a closer `.gitignore` wins over local exclude, which wins over
+  global). Parent `.gitignore` files outside the project still apply.
 - The closest `.gitignore` wins; within one file, later rules override earlier ones.
+- An ignored parent directory is never descended into, so a nested `.gitignore` cannot re-include
+  files below an excluded directory.
 - `.gitignore` itself is a normal file and is committed by default. Ignore it separately if you do
   not want that.
 - fodelta never modifies `.gitignore`.
@@ -40,7 +46,9 @@ echo '*.log' >> .gitignore
 fodelta status          # build.log is still tracked
 ```
 
-Only ignored files that were never committed are hidden and skipped.
+Only ignored files that were never committed are hidden and skipped. If a path was committed
+before an ignore rule was added, use `fodelta --filter-ignored commit` to drop it from the next
+snapshot.
 
 ## Strict filter for automated checkpoints
 
@@ -69,7 +77,7 @@ re-includes a matching path, and paths under a default directory stay visible wh
   including when reading old revisions. Nothing is deleted from the worktree.
 - A filtered commit prints a summary of the skipped paths on stderr, and
   `status --filter-ignored --ignored` lists every hidden path with its reason
-  (`.gitignore` rule or built-in default).
+  (an ignore rule or built-in default).
 
 ## Committing an ignored file
 
@@ -89,20 +97,20 @@ To track it, add a negation rule:
 ## Diagnostics
 
 ```bash
-fodelta ignore list                 # list the .gitignore files and rules in effect
+fodelta ignore list                 # list the ignore files and rules in effect
 fodelta ignore check target/app     # explain whether a path is ignored
 fodelta ignore check src/main.rs    # prints "not ignored"
 ```
 
 `ignore check` prints the matching pattern and its source file. There is no `ignore add`: rules are
-edited in `.gitignore`.
+edited in `.gitignore` (or the Git ignore source that owns them).
 
 ## Differences from Git
 
-- fodelta does not use `.git/info/exclude`, a global Git ignore, or `.ignore` as ignore sources.
+- fodelta does not read `.ignore` files.
 - `init` writes `.fodelta/` to Git's local exclude by default (`.git/info/exclude`; `--gitignore`
   uses `<root>/.gitignore`, and `--no-git-exclude` writes nothing) so `.fodelta/` does not appear in
-  `git status` or `git add -A`. That file is for Git only and does not affect fodelta's scan.
+  `git status` or `git add -A`; fodelta also reads that local exclude.
 - There is no `git add -f`; use a `!path` rule in `.gitignore`.
 - `.fodelta/`, `.git/` and nested fodelta repositories are always excluded and cannot be
   re-included.

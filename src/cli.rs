@@ -1428,7 +1428,7 @@ fn cmd_ignore(start: &std::path::Path, command: IgnoreCommand) -> Result<ExitCod
     match command {
         IgnoreCommand::List => {
             for file in ignore_rules::files(&repo.root)? {
-                println!("{}:", path::display(&path::path_to_bytes(&file)));
+                println!("{}:", ignore_rules::display_source(&file));
                 for rule in ignore_rules::read_rules(&repo.root.join(&file))? {
                     println!("  {rule}");
                 }
@@ -1447,7 +1447,7 @@ fn cmd_ignore(start: &std::path::Path, command: IgnoreCommand) -> Result<ExitCod
                 println!("  pattern: {pattern}");
             }
             if let Some(source) = &verdict.source {
-                println!("  source: {}", source.display());
+                println!("  source: {}", ignore_rules::display_source(source));
             }
             if verdict.builtin {
                 println!("  source: built-in");

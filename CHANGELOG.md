@@ -1,5 +1,22 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Inside a Git work tree, ignore rules now also come from `.git/info/exclude`, the global Git ignore
+  file, and parent `.gitignore` files, so files Git already excludes no longer pile up in fodelta
+  snapshots. Paths tracked before such a rule existed can be removed from future snapshots with
+  `--filter-ignored`.
+
+### 中文
+
+**新增**
+
+- 位于 Git 工作区内的仓库现在也会读取 `.git/info/exclude`、全局 Git 忽略文件以及上层
+  `.gitignore`，Git 已排除的大量文件不再被 fodelta 扫描和追踪；之前已提交的忽略路径可用
+  `--filter-ignored` 从新快照中移除。
+
 ## [0.5.0] - 2026-12-20
 
 ### Added

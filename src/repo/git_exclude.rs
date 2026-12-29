@@ -1,9 +1,10 @@
-//! Keep `.fodelta/` out of Git's view.
+//! Git's local exclude file.
 //!
-//! fodelta never reads Git's local excludes, but a project that is also a Git
-//! work tree must not show `.fodelta/` as an untracked directory. `init`
-//! therefore appends the pattern to the repository's local exclude file
-//! (`.git/info/exclude`), which Git honours without touching a tracked file.
+//! A project that is also a Git work tree must not show `.fodelta/` as an
+//! untracked directory. `init` therefore appends the pattern to the
+//! repository's local exclude file (`.git/info/exclude`), which Git honours
+//! without touching a tracked file. The same file is read by fodelta so its
+//! view matches Git's ignores.
 //!
 //! `--gitignore` writes the same pattern to the project's `.gitignore`
 //! instead, for callers that want the exclusion to travel with the checkout.
@@ -34,6 +35,15 @@ pub struct Exclusion {
     pub added: bool,
 }
 
+/// The Git work tree that contains a directory and its local exclude file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalExclude {
+    /// Directory containing the `.git` directory or file.
+    pub worktree_root: PathBuf,
+    /// Shared `info/exclude` path for that work tree.
+    pub exclude_path: PathBuf,
+}
+
 /// Apply the requested exclusion for a freshly created repository.
 ///
 /// Returns `Ok(None)` when there is nothing to do: `ExcludeTarget::None`, no
@@ -59,26 +69,36 @@ pub fn apply(root: &Path, target: ExcludeTarget) -> std::io::Result<Option<Exclu
     }
 }
 
-/// Find the exclude file Git reads for the work tree that contains `root`.
+/// Find the Git work tree and exclude file that contain `root`.
 ///
-/// A normal checkout stores it at `.git/info/exclude`. A linked worktree or a
-/// submodule has a `.git` *file* pointing at its git directory; its
-/// `commondir` file then names the main git directory, which owns the shared
-/// `info/exclude`.
-pub fn local_exclude_path(root: &Path) -> Option<PathBuf> {
+/// A normal checkout stores the exclude file at `.git/info/exclude`. A linked
+/// worktree or a submodule has a `.git` *file* pointing at its git directory;
+/// its `commondir` file then names the main git directory, which owns the
+/// shared `info/exclude`.
+pub fn local_exclude(root: &Path) -> Option<LocalExclude> {
     let mut current = root.to_path_buf();
     loop {
         let candidate = current.join(".git");
         match fs::symlink_metadata(&candidate) {
             Ok(metadata) if metadata.is_dir() => {
-                return Some(candidate.join("info").join("exclude"));
+                return Some(LocalExclude {
+                    worktree_root: current,
+                    exclude_path: candidate.join("info").join("exclude"),
+                });
             }
             Ok(metadata) if metadata.is_file() => {
-                return git_file_exclude(&candidate);
+                let exclude_path = git_file_exclude(&candidate)?;
+                return Some(LocalExclude {
+                    worktree_root: current,
+                    exclude_path,
+                });
             }
             Ok(metadata) if metadata.file_type().is_symlink() && candidate.is_dir() => {
                 // A `.git` symlink to a real git directory.
-                return Some(candidate.join("info").join("exclude"));
+                return Some(LocalExclude {
+                    worktree_root: current,
+                    exclude_path: candidate.join("info").join("exclude"),
+                });
             }
             _ => {}
         }
@@ -86,6 +106,11 @@ pub fn local_exclude_path(root: &Path) -> Option<PathBuf> {
             return None;
         }
     }
+}
+
+/// Find the exclude file Git reads for the work tree that contains `root`.
+pub fn local_exclude_path(root: &Path) -> Option<PathBuf> {
+    local_exclude(root).map(|local| local.exclude_path)
 }
 
 /// Resolve the git directory named by a `.git` file, then its common dir.

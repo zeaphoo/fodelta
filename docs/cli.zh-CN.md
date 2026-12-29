@@ -14,7 +14,7 @@ fodelta [-C <DIR>] [--color auto|always|never] [--jobs N] [-q] [--filter-ignored
 - `-q`：减少提示输出。
 - `--filter-ignored`：面向自动打点工具的严格快照视图。忽略规则对已跟踪路径同样生效，
   `target/`、`node_modules/`、`dist/`、`build/`、`__pycache__/`、`.cache/` 等常见构建/缓存产物
-  默认跳过，除非 `.gitignore` 用 `!pattern` 显式取反或 Git 正在跟踪。影响 `status`、`commit`、
+  默认跳过，除非忽略规则用 `!pattern` 显式取反或 Git 正在跟踪。影响 `status`、`commit`、
   `diff`、`log --stat` 与 `show <rev>` 的提交 diff；`restore`、`rollback` 会拒绝该参数。过滤提交
   会在 stderr 报告被跳过的路径，`status --filter-ignored --ignored` 会列出路径及原因。不会修改
   工作区。

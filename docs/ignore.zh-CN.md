@@ -2,13 +2,19 @@
 
 [English](ignore.md) · **简体中文**
 
-fodelta 只读取项目内的 `.gitignore`，不维护 `.fodelta/info/exclude`，也不读取
-`.ignore`、`.git/info/exclude` 或用户全局 git 忽略文件。
+fodelta 读取项目内的 `.gitignore`。当项目位于 Git 工作区内时，还会读取 Git 在该工作区生效的
+其余忽略来源：Git 工作区根目录到项目之间的上层 `.gitignore`、`.git/info/exclude` 以及全局 Git
+忽略文件（`core.excludesFile` 或 XDG 默认位置）。它不读取 `.ignore`，也不维护
+`.fodelta/info/exclude`。
 
 ## 规则来源与优先级
 
 - 仓库内各级 `.gitignore`，规则相对该文件所在目录。
+- 位于 Git 工作区内时：上层 `.gitignore`、`.git/info/exclude`、全局 Git 忽略文件也会生效，
+  优先级与 Git 一致（更近的 `.gitignore` 高于本地 exclude，后者高于全局忽略）；项目外的上层
+  `.gitignore` 同样适用。
 - 距离文件更近的 `.gitignore` 优先；同一文件中后出现的规则覆盖先出现的规则。
+- 被忽略的父目录不会被继续遍历，因此其子目录中的 `.gitignore` 无法重新纳入该目录下的文件。
 - `.gitignore` 本身是普通文件，默认会被提交；如果不想提交它，需要另行忽略。
 - fodelta 不会自动修改 `.gitignore`。
 
@@ -38,7 +44,8 @@ echo '*.log' >> .gitignore
 fodelta status          # build.log 仍然被跟踪
 ```
 
-只有从未被提交过的忽略文件才会被隐藏和跳过。
+只有从未被提交过的忽略文件才会被隐藏和跳过。如果某个路径在忽略规则生效前已经被提交，可用
+`fodelta --filter-ignored commit` 将其从下一次快照中移除。
 
 ## 自动打点的严格过滤
 
@@ -66,7 +73,7 @@ fodelta status          # build.log 仍然被跟踪
 - 被过滤的路径不会进入新快照，也会从 status/diff/log/show 的变更列表中隐藏，包括读取旧版本时。
   不会删除工作区中的任何文件。
 - 使用过滤功能提交时会在 stderr 输出被跳过路径的摘要；
-  `status --filter-ignored --ignored` 会逐项列出所有被隐藏路径及原因（`.gitignore` 规则或内置默认）。
+  `status --filter-ignored --ignored` 会逐项列出所有被隐藏路径及原因（忽略规则或内置默认）。
 
 ## 提交被忽略的文件
 
@@ -85,18 +92,19 @@ fodelta: path is ignored: secret.env (add '!secret.env' to .gitignore to track i
 ## 诊断
 
 ```bash
-fodelta ignore list                 # 列出生效的 .gitignore 与规则
+fodelta ignore list                 # 列出生效的忽略文件与规则
 fodelta ignore check target/app     # 解释某个路径是否被忽略
 fodelta ignore check src/main.rs    # 输出 not ignored
 ```
 
-`ignore check` 会输出命中的模式与来源文件。`ignore add` 不存在：忽略规则只能由用户编辑 `.gitignore`。
+`ignore check` 会输出命中的模式与来源文件。`ignore add` 不存在：忽略规则由用户编辑 `.gitignore`
+（或对应来源的 Git 忽略文件）。
 
 ## 与 git 的差异
 
-- 不读取 `.git/info/exclude`、全局 gitignore、`.ignore` 作为忽略来源。
-- 但 `init` 会把 `.fodelta/` 写进 Git 的本地 exclude（默认 `.git/info/exclude`，
+- 不读取 `.ignore` 作为忽略来源。
+- `init` 会把 `.fodelta/` 写进 Git 的本地 exclude（默认 `.git/info/exclude`，
   `--gitignore` 改为 `<root>/.gitignore`，`--no-git-exclude` 完全不写），避免 `.fodelta/`
-  出现在 `git status` 或 `git add -A` 中；这只是写给 Git 的，不影响 fodelta 的扫描。
+  出现在 `git status` 或 `git add -A` 中；fodelta 自己也会读取该本地 exclude。
 - 不支持 `git add -f`；用 `.gitignore` 中的 `!path` 表达显式纳入。
 - 内置排除 `.fodelta/`、`.git/` 与嵌套 fodelta 仓库，不能被取反。

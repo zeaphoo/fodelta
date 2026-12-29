@@ -45,11 +45,12 @@ There is no persistent index. `commit` takes the working tree as its input:
 - With paths: start from the parent tree and replace only the selected paths; everything else keeps
   the parent's content. An exact file path bypasses the size limit, while a directory prefix still
   skips oversized files.
-- Ignore rules come only from `.gitignore` files. Tracked files win over later ignore rules by
-  default; `--filter-ignored` opts into a strict snapshot view where they stay hidden and common
-  build/cache output is skipped unless re-included or Git-tracked. `init` appends `.fodelta/` to
-  Git's local exclude (or `.gitignore`), but that only keeps Git clean; it does not change
-  fodelta's own ignore sources.
+- Ignore rules come from `.gitignore` files, plus Git's local exclude, global ignore, and parent
+  `.gitignore` files when the repository lives inside a Git work tree. Tracked files win over later
+  ignore rules by default; `--filter-ignored` opts into a strict snapshot view where they stay
+  hidden and common build/cache output is skipped unless re-included or Git-tracked. `init` appends
+  `.fodelta/` to Git's local exclude (or `.gitignore`) so Git stays clean, and fodelta reads the
+  same local exclude.
 - A tree identical to the parent is rejected unless `--allow-empty` is given.
 
 ## Status and diff

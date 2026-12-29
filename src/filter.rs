@@ -10,16 +10,13 @@
 //! build/cache output when a project has no ignore rule for it, unless
 //! `.gitignore` explicitly re-includes the path or Git tracks it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use ignore::Match;
-use ignore::gitignore::{Gitignore, GitignoreBuilder};
-
-use crate::util::path;
-use crate::{FodeltaError, Result};
+use crate::Result;
+use crate::ignore::{RuleMatch, RuleSet, display_source};
 
 const DEFAULT_HIDDEN_NAMES: &[&str] = &[
     // JavaScript / TypeScript
@@ -77,25 +74,18 @@ impl FilterReason {
         match self {
             Self::RepositoryInternal => "repository directory".to_string(),
             Self::IgnoreRule { source, pattern } => {
-                format!("{}: {pattern}", path::display(&path::path_to_bytes(source)))
+                format!("{}: {pattern}", display_source(source))
             }
             Self::BuiltinDefault => "built-in default".to_string(),
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum GitIgnoreDecision {
-    Ignore { source: PathBuf, pattern: String },
-    Whitelist,
-    None,
-}
-
 /// Evaluate the `--filter-ignored` view for one repository root.
 #[derive(Debug, Clone)]
 pub struct Filter {
     root: PathBuf,
-    matchers: Arc<Mutex<BTreeMap<PathBuf, Option<Gitignore>>>>,
+    rules: RuleSet,
     git_tracked: Arc<BTreeSet<Vec<u8>>>,
 }
 
@@ -103,7 +93,7 @@ impl Filter {
     pub fn new(root: &Path) -> Self {
         Self {
             root: root.to_path_buf(),
-            matchers: Arc::new(Mutex::new(BTreeMap::new())),
+            rules: RuleSet::new(root),
             git_tracked: Arc::new(git_tracked_paths(root)),
         }
     }
@@ -122,9 +112,7 @@ impl Filter {
         if crate::ignore::builtin_reason(&self.root, relative).is_some() {
             return Ok(Some(FilterReason::RepositoryInternal));
         }
-        if let GitIgnoreDecision::Ignore { source, pattern } =
-            self.gitignore_decision(relative, is_dir)?
-        {
+        if let RuleMatch::Ignore { source, pattern } = self.rules.decide(relative, is_dir)? {
             return Ok(Some(FilterReason::IgnoreRule { source, pattern }));
         }
         self.default_filtered(relative, is_dir)
@@ -154,12 +142,12 @@ impl Filter {
             if !matches_name && !matches_suffix {
                 continue;
             }
-            match self.gitignore_decision(&prefix, candidate_is_dir)? {
-                GitIgnoreDecision::Ignore { source, pattern } => {
+            match self.rules.decide(&prefix, candidate_is_dir)? {
+                RuleMatch::Ignore { source, pattern } => {
                     return Ok(Some(FilterReason::IgnoreRule { source, pattern }));
                 }
-                GitIgnoreDecision::Whitelist => continue,
-                GitIgnoreDecision::None => {}
+                RuleMatch::Whitelist { .. } => continue,
+                RuleMatch::None => {}
             }
             let exempt = if candidate_is_dir {
                 self.git_tracks_under(&prefix)
@@ -180,82 +168,6 @@ impl Filter {
             .range(start.clone()..)
             .next()
             .is_some_and(|candidate| candidate.starts_with(&start))
-    }
-
-    /// Deeper `.gitignore` files win; the first decision walking upward is
-    /// final, matching [`crate::ignore::check`].
-    fn gitignore_decision(&self, relative: &[u8], is_dir: bool) -> Result<GitIgnoreDecision> {
-        let absolute = path::join(&self.root, relative);
-        let disk_is_dir = absolute.is_dir();
-        let is_dir = is_dir || disk_is_dir;
-        let parent = path::parent(relative).unwrap_or_default();
-        let mut directories = vec![PathBuf::new()];
-        if !parent.is_empty() {
-            let mut current = PathBuf::new();
-            for component in path::bytes_to_path(parent).components() {
-                current.push(component);
-                directories.push(current.clone());
-            }
-        }
-
-        for directory in directories.iter().rev() {
-            let ignore_file = self.root.join(directory).join(".gitignore");
-            if !ignore_file.is_file() {
-                continue;
-            }
-            let base = path::path_to_bytes(directory);
-            if !path::is_within(&base, relative) {
-                continue;
-            }
-            let relative_to_base = if base.is_empty() {
-                relative
-            } else if relative.len() == base.len() {
-                b""
-            } else {
-                &relative[base.len() + 1..]
-            };
-            if relative_to_base.is_empty() {
-                continue;
-            }
-            let mut cache = self
-                .matchers
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if !cache.contains_key(directory) {
-                let mut builder = GitignoreBuilder::new(self.root.join(directory));
-                if let Some(error) = builder.add(&ignore_file) {
-                    return Err(FodeltaError::Config(format!(
-                        "cannot parse {}: {error}",
-                        ignore_file.display()
-                    )));
-                }
-                let matcher = builder.build().map_err(|error| {
-                    FodeltaError::Config(format!("cannot parse {}: {error}", ignore_file.display()))
-                })?;
-                cache.insert(directory.clone(), Some(matcher));
-            }
-            let source = ignore_file
-                .strip_prefix(&self.root)
-                .unwrap_or(&ignore_file)
-                .to_path_buf();
-            let decision = match cache.get(directory).and_then(Option::as_ref) {
-                Some(matcher) => match matcher
-                    .matched_path_or_any_parents(path::bytes_to_path(relative_to_base), is_dir)
-                {
-                    Match::Ignore(glob) => GitIgnoreDecision::Ignore {
-                        source,
-                        pattern: glob.original().to_string(),
-                    },
-                    Match::Whitelist(_) => GitIgnoreDecision::Whitelist,
-                    Match::None => GitIgnoreDecision::None,
-                },
-                None => GitIgnoreDecision::None,
-            };
-            if !matches!(decision, GitIgnoreDecision::None) {
-                return Ok(decision);
-            }
-        }
-        Ok(GitIgnoreDecision::None)
     }
 }
 

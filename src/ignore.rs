@@ -1,14 +1,20 @@
-//! `.gitignore` diagnostics.
+//! Gitignore-style ignore rules and diagnostics.
 //!
-//! Scanning itself is delegated to the `ignore` crate; this module explains
-//! which `.gitignore` file and pattern would decide a path.
+//! Rules come from `.gitignore` files in the repository. When the repository
+//! lives inside a Git work tree, fodelta also reads the Git sources that apply
+//! there: parent `.gitignore` files up to the work tree root,
+//! `.git/info/exclude`, and the global Git ignore file. Scanning uses the same
+//! resolver as [`check`] so diagnostics always match what a commit skips.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use ignore::Match;
-use ignore::gitignore::GitignoreBuilder;
+use ignore::gitignore::{Gitignore, GitignoreBuilder, gitconfig_excludes_path};
 
+use crate::repo::git_exclude;
 use crate::util::path;
 use crate::worktree::scan;
 use crate::{FodeltaError, Result};
@@ -19,6 +25,309 @@ pub struct IgnoreVerdict {
     pub builtin: bool,
     pub source: Option<PathBuf>,
     pub pattern: Option<String>,
+}
+
+/// The result of applying the ignore rules to one path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RuleMatch {
+    Ignore { source: PathBuf, pattern: String },
+    Whitelist { source: PathBuf, pattern: String },
+    None,
+}
+
+#[derive(Debug, Clone)]
+struct GitSources {
+    worktree_root: PathBuf,
+    /// Repository root relative to the Git work tree root, as `/` bytes.
+    prefix: Vec<u8>,
+    exclude_path: PathBuf,
+    global_path: Option<PathBuf>,
+}
+
+/// Cached resolver for all ignore sources that apply to a repository root.
+#[derive(Debug, Clone)]
+pub(crate) struct RuleSet {
+    root: PathBuf,
+    git: Option<GitSources>,
+    matchers: Arc<Mutex<BTreeMap<PathBuf, Option<Gitignore>>>>,
+}
+
+impl RuleSet {
+    pub(crate) fn new(root: &Path) -> Self {
+        let git = git_exclude::local_exclude(root).and_then(|local| {
+            let prefix = root
+                .strip_prefix(&local.worktree_root)
+                .ok()
+                .map(path::path_to_bytes)?;
+            let global_path = gitconfig_excludes_path().filter(|file| file.is_file());
+            Some(GitSources {
+                worktree_root: local.worktree_root,
+                prefix,
+                exclude_path: local.exclude_path,
+                global_path,
+            })
+        });
+        Self {
+            root: root.to_path_buf(),
+            git,
+            matchers: Arc::new(Mutex::new(BTreeMap::new())),
+        }
+    }
+
+    pub(crate) fn decide(&self, relative: &[u8], is_dir: bool) -> Result<RuleMatch> {
+        if relative.is_empty() {
+            return Ok(RuleMatch::None);
+        }
+        // Git never descends into an ignored directory, so a nested
+        // .gitignore cannot re-include anything below it.
+        let components: Vec<&[u8]> = relative.split(|byte| *byte == b'/').collect();
+        let mut ancestor = Vec::new();
+        for component in components.iter().take(components.len().saturating_sub(1)) {
+            if !ancestor.is_empty() {
+                ancestor.push(b'/');
+            }
+            ancestor.extend_from_slice(component);
+            let decision = self.decide_exact(&ancestor, true)?;
+            if matches!(decision, RuleMatch::Ignore { .. }) {
+                return Ok(decision);
+            }
+        }
+        let absolute = path::join(&self.root, relative);
+        let is_dir = is_dir || absolute.is_dir();
+        self.decide_exact(relative, is_dir)
+    }
+
+    fn decide_exact(&self, relative: &[u8], is_dir: bool) -> Result<RuleMatch> {
+        // The closest .gitignore wins, so walk from the path's directory upward.
+        if let Some(decision) = self.gitignore_chain(&self.root, relative, is_dir)? {
+            return Ok(decision);
+        }
+
+        let Some(git) = self.git.as_ref() else {
+            return Ok(RuleMatch::None);
+        };
+
+        // A fodelta repository can live below the Git work tree root. Parent
+        // .gitignore files above it still apply in Git.
+        let full_relative = join_relative(&git.prefix, relative);
+        if !git.prefix.is_empty() {
+            let mut ancestor = git.prefix.as_slice();
+            while let Some(index) = ancestor.iter().rposition(|byte| *byte == b'/') {
+                ancestor = &ancestor[..index];
+                if let Some(decision) =
+                    self.check_parent_gitignore(git, ancestor, &full_relative, is_dir)?
+                {
+                    return Ok(decision);
+                }
+            }
+            if let Some(decision) = self.check_parent_gitignore(git, b"", &full_relative, is_dir)? {
+                return Ok(decision);
+            }
+        }
+
+        if let Some(decision) = self.match_file(
+            &git.exclude_path,
+            &git.worktree_root,
+            &full_relative,
+            is_dir,
+        )? {
+            return Ok(decision);
+        }
+
+        if let Some(global) = git.global_path.as_ref()
+            && let Some(decision) =
+                self.match_file(global, &git.worktree_root, &full_relative, is_dir)?
+        {
+            return Ok(decision);
+        }
+
+        Ok(RuleMatch::None)
+    }
+
+    fn gitignore_chain(
+        &self,
+        base_root: &Path,
+        candidate: &[u8],
+        is_dir: bool,
+    ) -> Result<Option<RuleMatch>> {
+        let parent = path::parent(candidate).unwrap_or_default();
+        let mut directories = vec![PathBuf::new()];
+        if !parent.is_empty() {
+            let mut current = PathBuf::new();
+            for component in path::bytes_to_path(parent).components() {
+                current.push(component);
+                directories.push(current.clone());
+            }
+        }
+        for directory in directories.iter().rev() {
+            let base = path::path_to_bytes(directory);
+            if !path::is_within(&base, candidate) {
+                continue;
+            }
+            let relative_to_base = if base.is_empty() {
+                candidate
+            } else if candidate.len() == base.len() {
+                b""
+            } else {
+                &candidate[base.len() + 1..]
+            };
+            if relative_to_base.is_empty() {
+                continue;
+            }
+            let matcher_root = base_root.join(directory);
+            let ignore_file = matcher_root.join(".gitignore");
+            if let Some(decision) =
+                self.match_file(&ignore_file, &matcher_root, relative_to_base, is_dir)?
+            {
+                return Ok(Some(decision));
+            }
+        }
+        Ok(None)
+    }
+
+    fn check_parent_gitignore(
+        &self,
+        git: &GitSources,
+        ancestor: &[u8],
+        full_relative: &[u8],
+        is_dir: bool,
+    ) -> Result<Option<RuleMatch>> {
+        let matcher_root = path::join(&git.worktree_root, ancestor);
+        let ignore_file = matcher_root.join(".gitignore");
+        if !ignore_file.is_file() {
+            return Ok(None);
+        }
+        let candidate = if ancestor.is_empty() {
+            full_relative
+        } else {
+            if !path::is_within(ancestor, full_relative) {
+                return Ok(None);
+            }
+            if full_relative.len() == ancestor.len() {
+                b""
+            } else {
+                &full_relative[ancestor.len() + 1..]
+            }
+        };
+        if candidate.is_empty() {
+            return Ok(None);
+        }
+        self.match_file(&ignore_file, &matcher_root, candidate, is_dir)
+    }
+
+    fn match_file(
+        &self,
+        ignore_file: &Path,
+        matcher_root: &Path,
+        candidate: &[u8],
+        is_dir: bool,
+    ) -> Result<Option<RuleMatch>> {
+        let matcher = self.matcher(ignore_file, matcher_root)?;
+        let Some(matcher) = matcher else {
+            return Ok(None);
+        };
+        let source = self.source_path(ignore_file);
+        let decision =
+            match matcher.matched_path_or_any_parents(path::bytes_to_path(candidate), is_dir) {
+                Match::Ignore(glob) => RuleMatch::Ignore {
+                    source,
+                    pattern: glob.original().to_string(),
+                },
+                Match::Whitelist(glob) => RuleMatch::Whitelist {
+                    source,
+                    pattern: glob.original().to_string(),
+                },
+                Match::None => return Ok(None),
+            };
+        if matches!(decision, RuleMatch::None) {
+            Ok(None)
+        } else {
+            Ok(Some(decision))
+        }
+    }
+
+    fn matcher(&self, ignore_file: &Path, matcher_root: &Path) -> Result<Option<Gitignore>> {
+        let mut cache = self
+            .matchers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(cached) = cache.get(ignore_file) {
+            return Ok(cached.clone());
+        }
+        if !ignore_file.is_file() {
+            cache.insert(ignore_file.to_path_buf(), None);
+            return Ok(None);
+        }
+        let mut builder = GitignoreBuilder::new(matcher_root);
+        if let Some(error) = builder.add(ignore_file) {
+            return Err(FodeltaError::Config(format!(
+                "cannot parse {}: {error}",
+                ignore_file.display()
+            )));
+        }
+        let matcher = builder.build().map_err(|error| {
+            FodeltaError::Config(format!("cannot parse {}: {error}", ignore_file.display()))
+        })?;
+        cache.insert(ignore_file.to_path_buf(), Some(matcher.clone()));
+        Ok(Some(matcher))
+    }
+
+    fn source_path(&self, file: &Path) -> PathBuf {
+        file.strip_prefix(&self.root)
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|_| file.to_path_buf())
+    }
+
+    fn extra_files(&self) -> Vec<PathBuf> {
+        let Some(git) = self.git.as_ref() else {
+            return Vec::new();
+        };
+        let mut files = Vec::new();
+        if !git.prefix.is_empty() {
+            let mut ancestor = git.prefix.as_slice();
+            let mut ancestors = Vec::new();
+            while let Some(index) = ancestor.iter().rposition(|byte| *byte == b'/') {
+                ancestor = &ancestor[..index];
+                ancestors.push(ancestor.to_vec());
+            }
+            ancestors.push(Vec::new());
+            for ancestor in ancestors {
+                let file = path::join(&git.worktree_root, &ancestor).join(".gitignore");
+                if file.is_file() {
+                    files.push(self.source_path(&file));
+                }
+            }
+        }
+        if git.exclude_path.is_file() {
+            files.push(self.source_path(&git.exclude_path));
+        }
+        if let Some(global) = git.global_path.as_ref() {
+            files.push(self.source_path(global));
+        }
+        files
+    }
+}
+
+fn join_relative(prefix: &[u8], relative: &[u8]) -> Vec<u8> {
+    if prefix.is_empty() {
+        return relative.to_vec();
+    }
+    if relative.is_empty() {
+        return prefix.to_vec();
+    }
+    let mut joined = Vec::with_capacity(prefix.len() + 1 + relative.len());
+    joined.extend_from_slice(prefix);
+    joined.push(b'/');
+    joined.extend_from_slice(relative);
+    joined
+}
+
+pub(crate) fn display_source(source: &Path) -> String {
+    if source.is_absolute() {
+        source.display().to_string()
+    } else {
+        path::display(&path::path_to_bytes(source))
+    }
 }
 
 pub fn check(root: &Path, relative: &[u8]) -> Result<IgnoreVerdict> {
@@ -35,71 +344,21 @@ pub fn check(root: &Path, relative: &[u8]) -> Result<IgnoreVerdict> {
         });
     }
 
-    let absolute = path::join(root, relative);
-    let is_dir = absolute.is_dir();
-    let parent = path::parent(relative).unwrap_or_default();
-    let mut directories = Vec::new();
-    let mut current = PathBuf::new();
-    directories.push(current.clone());
-    if !parent.is_empty() {
-        for component in path::bytes_to_path(parent).components() {
-            current.push(component);
-            directories.push(current.clone());
-        }
+    match RuleSet::new(root).decide(relative, false)? {
+        RuleMatch::Ignore { source, pattern } => Ok(IgnoreVerdict {
+            ignored: true,
+            builtin: false,
+            source: Some(source),
+            pattern: Some(pattern),
+        }),
+        RuleMatch::Whitelist { source, pattern } => Ok(IgnoreVerdict {
+            ignored: false,
+            builtin: false,
+            source: Some(source),
+            pattern: Some(pattern),
+        }),
+        RuleMatch::None => Ok(not_ignored()),
     }
-
-    // Deeper .gitignore files win, so walk from the path's directory upward.
-    for directory in directories.iter().rev() {
-        let ignore_file = root.join(directory).join(".gitignore");
-        if !ignore_file.is_file() {
-            continue;
-        }
-        let base = path::path_to_bytes(directory);
-        if !path::is_within(&base, relative) {
-            continue;
-        }
-        let relative_to_base = if base.is_empty() {
-            relative
-        } else if relative.len() == base.len() {
-            b""
-        } else {
-            &relative[base.len() + 1..]
-        };
-        if relative_to_base.is_empty() {
-            continue;
-        }
-        let mut builder = GitignoreBuilder::new(root.join(directory));
-        if let Some(error) = builder.add(&ignore_file) {
-            return Err(FodeltaError::Config(format!(
-                "cannot parse {}: {error}",
-                ignore_file.display()
-            )));
-        }
-        let matcher = builder.build().map_err(|error| {
-            FodeltaError::Config(format!("cannot parse {}: {error}", ignore_file.display()))
-        })?;
-        match matcher.matched_path_or_any_parents(path::bytes_to_path(relative_to_base), is_dir) {
-            Match::Ignore(glob) => {
-                return Ok(IgnoreVerdict {
-                    ignored: true,
-                    builtin: false,
-                    source: Some(relative_path(root, &ignore_file)),
-                    pattern: Some(glob.original().to_string()),
-                });
-            }
-            Match::Whitelist(glob) => {
-                return Ok(IgnoreVerdict {
-                    ignored: false,
-                    builtin: false,
-                    source: Some(relative_path(root, &ignore_file)),
-                    pattern: Some(glob.original().to_string()),
-                });
-            }
-            Match::None => {}
-        }
-    }
-
-    Ok(not_ignored())
 }
 
 fn not_ignored() -> IgnoreVerdict {
@@ -128,11 +387,7 @@ pub(crate) fn builtin_reason(root: &Path, relative: &[u8]) -> Option<String> {
     None
 }
 
-fn relative_path(root: &Path, path: &Path) -> PathBuf {
-    path.strip_prefix(root).unwrap_or(path).to_path_buf()
-}
-
-/// All `.gitignore` files that participate in scanning, sorted.
+/// All ignore files that participate in scanning, sorted.
 pub fn files(root: &Path) -> Result<Vec<PathBuf>> {
     let mut files: Vec<PathBuf> = scan::scan_all(root)?
         .into_iter()
@@ -145,7 +400,9 @@ pub fn files(root: &Path) -> Result<Vec<PathBuf>> {
         })
         .map(|entry| path::bytes_to_path(&entry.path))
         .collect();
+    files.extend(RuleSet::new(root).extra_files());
     files.sort();
+    files.dedup();
     Ok(files)
 }
 
@@ -188,6 +445,43 @@ mod tests {
         let verdict = check(dir.path(), b"other.log").unwrap();
         assert!(verdict.ignored);
         assert_eq!(verdict.pattern.as_deref(), Some("*.log"));
+    }
+
+    #[test]
+    fn reads_git_local_exclude() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), ".git/info/exclude", b"references/\n");
+        write(dir.path(), "references/a.txt", b"x");
+
+        let verdict = check(dir.path(), b"references/a.txt").unwrap();
+        assert!(verdict.ignored);
+        assert_eq!(verdict.pattern.as_deref(), Some("references/"));
+        assert_eq!(verdict.source, Some(PathBuf::from(".git/info/exclude")));
+    }
+
+    #[test]
+    fn ignored_parent_wins_over_nested_gitignore() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), ".git/info/exclude", b"references/\n");
+        write(dir.path(), "references/.gitignore", b"!keep.txt\n");
+        write(dir.path(), "references/keep.txt", b"x");
+
+        let verdict = check(dir.path(), b"references/keep.txt").unwrap();
+        assert!(verdict.ignored);
+        assert_eq!(verdict.pattern.as_deref(), Some("references/"));
+        assert_eq!(verdict.source, Some(PathBuf::from(".git/info/exclude")));
+    }
+
+    #[test]
+    fn gitignore_wins_over_git_local_exclude() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), ".git/info/exclude", b"references/\n");
+        write(dir.path(), ".gitignore", b"!references/\n");
+        write(dir.path(), "references/a.txt", b"x");
+
+        let verdict = check(dir.path(), b"references/a.txt").unwrap();
+        assert!(!verdict.ignored);
+        assert_eq!(verdict.pattern.as_deref(), Some("!references/"));
     }
 
     #[test]

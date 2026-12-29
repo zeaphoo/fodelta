@@ -15,7 +15,7 @@ fodelta [-C <DIR>] [--color auto|always|never] [--jobs N] [-q] [--filter-ignored
 - `-q` — reduce progress output.
 - `--filter-ignored` — strict snapshot view for automated checkpoint tools. Ignore rules apply to
   tracked paths too, and common build/cache output (`target/`, `node_modules/`, `dist/`, `build/`,
-  `__pycache__/`, `.cache/` and similar) is skipped unless `.gitignore` explicitly re-includes it
+  `__pycache__/`, `.cache/` and similar) is skipped unless an ignore rule explicitly re-includes it
   with `!pattern` or Git tracks it. It affects `status`, `commit`, `diff`, `log --stat` and
   `show <rev>` commit diffs; `restore` and `rollback` reject it. Filtered commits report the
   skipped paths on stderr, and `status --filter-ignored --ignored` lists them with reasons. The

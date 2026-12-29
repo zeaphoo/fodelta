@@ -11,6 +11,7 @@ use ignore::WalkBuilder;
 
 use crate::filter::{Filter, FilterReason};
 use crate::history::tree_map::TreeMap;
+use crate::ignore::{RuleMatch, RuleSet};
 use crate::odb::{MODE_SYMLINK, ObjectId, ObjectStore};
 use crate::repo::discover::DOT_DIR;
 use crate::util::path;
@@ -166,17 +167,17 @@ fn walk(
 ) -> Result<Vec<WorktreeEntry>> {
     let owned_root = root.to_path_buf();
     let owned_filter = filter.cloned();
+    let owned_rules = (respect_gitignore && owned_filter.is_none()).then(|| RuleSet::new(root));
     let owned_report = report;
-    let filter_mode = owned_filter.is_some();
     let filter_error: Arc<Mutex<Option<FodeltaError>>> = Arc::new(Mutex::new(None));
     let filter_error_for_walk = Arc::clone(&filter_error);
     let mut builder = WalkBuilder::new(root);
     builder
         .hidden(false)
         .ignore(false)
-        // In filtered mode the callback evaluates `.gitignore` itself so it can
-        // report which paths were hidden. Otherwise the ignore crate walks.
-        .git_ignore(respect_gitignore && !filter_mode)
+        // Ignore decisions are evaluated by RuleSet or Filter so scanning and
+        // diagnostics explain the same source and precedence.
+        .git_ignore(false)
         .git_global(false)
         .git_exclude(false)
         .parents(false)
@@ -195,11 +196,12 @@ fn walk(
             {
                 return false;
             }
-            if let Some(filter) = owned_filter.as_ref()
-                && let Ok(relative) = entry.path().strip_prefix(&owned_root)
-            {
-                let relative = path::path_to_bytes(relative);
-                let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+            let Ok(relative) = entry.path().strip_prefix(&owned_root) else {
+                return true;
+            };
+            let relative = path::path_to_bytes(relative);
+            let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+            if let Some(filter) = owned_filter.as_ref() {
                 match filter.classify(&relative, is_dir) {
                     Ok(Some(reason)) => {
                         if reason != FilterReason::RepositoryInternal
@@ -217,6 +219,17 @@ fn walk(
                         return false;
                     }
                     Ok(None) => {}
+                    Err(error) => {
+                        *filter_error_for_walk
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error);
+                        return false;
+                    }
+                }
+            } else if let Some(rules) = owned_rules.as_ref() {
+                match rules.decide(&relative, is_dir) {
+                    Ok(RuleMatch::Ignore { .. }) => return false,
+                    Ok(_) => {}
                     Err(error) => {
                         *filter_error_for_walk
                             .lock()
