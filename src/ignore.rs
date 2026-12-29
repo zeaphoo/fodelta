@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use ignore::Match;
-use ignore::gitignore::{Gitignore, GitignoreBuilder, gitconfig_excludes_path};
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
 use crate::repo::git_exclude;
 use crate::util::path;
@@ -98,7 +98,7 @@ impl RuleSet {
                 .strip_prefix(&local.worktree_root)
                 .ok()
                 .map(path::path_to_bytes)?;
-            let global_path = gitconfig_excludes_path().filter(|file| file.is_file());
+            let global_path = global_git_exclude_path().filter(|file| file.is_file());
             Some(GitSources {
                 worktree_root: local.worktree_root,
                 prefix,
@@ -414,6 +414,111 @@ fn join_relative(prefix: &[u8], relative: &[u8]) -> Vec<u8> {
     joined.push(b'/');
     joined.extend_from_slice(relative);
     joined
+}
+
+/// Path of Git's global ignore file, following the same environment and
+/// config precedence as Git itself.
+fn global_git_exclude_path() -> Option<PathBuf> {
+    config_contents_from_env("GIT_CONFIG_GLOBAL")
+        .and_then(|text| parse_git_excludes_file(&text))
+        .or_else(|| {
+            home_dir()
+                .and_then(|home| config_contents(&home.join(".gitconfig")))
+                .and_then(|text| parse_git_excludes_file(&text))
+        })
+        .or_else(|| {
+            xdg_config_dir()
+                .and_then(|dir| config_contents(&dir.join("git/config")))
+                .and_then(|text| parse_git_excludes_file(&text))
+        })
+        .or_else(|| {
+            config_contents_from_env("GIT_CONFIG_SYSTEM")
+                .or_else(|| config_contents(Path::new("/etc/gitconfig")))
+                .and_then(|text| parse_git_excludes_file(&text))
+        })
+        .or_else(|| {
+            let dir = std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .filter(|path| !path.as_os_str().is_empty())
+                .or_else(|| home_dir().map(|home| home.join(".config")))?;
+            Some(dir.join("git/ignore"))
+        })
+}
+
+fn config_contents_from_env(name: &str) -> Option<String> {
+    let path = std::env::var_os(name).map(PathBuf::from)?;
+    if path.as_os_str().is_empty() {
+        return None;
+    }
+    config_contents(&path)
+}
+
+fn config_contents(path: &Path) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn xdg_config_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+        .or_else(|| home_dir().map(|home| home.join(".config")))
+}
+
+fn parse_git_excludes_file(text: &str) -> Option<PathBuf> {
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if !key.trim().eq_ignore_ascii_case("excludesfile") {
+            continue;
+        }
+        let value = value.trim();
+        let value = value.strip_prefix('"').unwrap_or(value);
+        let value = value.strip_suffix('"').unwrap_or(value).trim();
+        if value.is_empty() {
+            continue;
+        }
+        return Some(expand_tilde(value));
+    }
+    None
+}
+
+fn expand_tilde(value: &str) -> PathBuf {
+    if value == "~" {
+        return home_dir().unwrap_or_else(|| PathBuf::from(value));
+    }
+    if let Some(rest) = value
+        .strip_prefix("~/")
+        .or_else(|| value.strip_prefix("~\\"))
+        && let Some(home) = home_dir()
+    {
+        return home.join(rest);
+    }
+    PathBuf::from(value)
+}
+
+#[cfg(not(windows))]
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+#[cfg(windows)]
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            let drive = std::env::var_os("HOMEDRIVE")?;
+            let path = std::env::var_os("HOMEPATH")?;
+            Some(PathBuf::from(drive).join(path))
+        })
 }
 
 pub(crate) fn display_source(source: &Path) -> String {
