@@ -6,6 +6,9 @@
 
 - Windows ARM64 is now built and tested in CI, and releases publish an
   `aarch64-pc-windows-msvc` zip alongside the Windows x64 build.
+- `--filter-ignored` now skips operating-system metadata by default, including macOS `._*`
+  resource-fork files and Finder folders, Windows `Thumbs.db` and `desktop.ini`, and KDE
+  `.directory`, unless a negation rule re-includes them.
 
 ### 中文
 
@@ -13,6 +16,9 @@
 
 - CI 现在会构建并测试 Windows ARM64，发布时也会在 Windows x64 之外提供
   `aarch64-pc-windows-msvc` 压缩包。
+- `--filter-ignored` 现在默认跳过操作系统元数据，包括 macOS 的 `._*` 资源分叉文件与访达
+  元数据目录、Windows 的 `Thumbs.db` 和 `desktop.ini`，以及 KDE 的 `.directory`，除非有取反
+  规则将其重新纳入。
 
 ## [0.6.0] - 2026-12-29
 

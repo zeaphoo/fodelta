@@ -71,7 +71,12 @@ fodelta status          # build.log 仍然被跟踪
 - **C#/.NET/Visual Studio**：`bin/`、`obj/`、`.vs/`、`TestResults/`、`artifacts/`、`*.dll`、
   `*.exe`、`*.pdb`、`*.nupkg`
 - **Go**：`bin/`、`*.test`
-- **通用**：`vendor/`、`.idea/`、`.DS_Store`
+- **通用**：`vendor/`、`.idea/`
+- **操作系统元数据**：macOS 的 `.DS_Store`、`._*`、`.AppleDouble/`、`.Spotlight-V100/`、
+  `.Trashes/`、`.fseventsd/`、`.TemporaryItems/`、`.DocumentRevisions-V100/`、
+  `.VolumeIcon.icns`、`.com.apple.timemachine.donotpresent`、`__MACOSX/`、
+  `Network Trash Folder/`、`Temporary Items/`；Windows 的 `Thumbs.db`、`ehthumbs.db`、
+  `desktop.ini`、`$RECYCLE.BIN/`、`System Volume Information/`；KDE 的 `.directory`
 
 这些只是默认值而非无条件忽略：`.gitignore` 中的取反规则（如 `!*.class`）会重新纳入对应路径，
 被 Git 跟踪的默认目录下的文件也会保留可见。

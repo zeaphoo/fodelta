@@ -75,7 +75,12 @@ rules also hide tracked paths, and common build/cache output is skipped by defau
 - **C#/.NET/Visual Studio**: `bin/`, `obj/`, `.vs/`, `TestResults/`, `artifacts/`, `*.dll`,
   `*.exe`, `*.pdb`, `*.nupkg`
 - **Go**: `bin/`, `*.test`
-- **Shared**: `vendor/`, `.idea/`, `.DS_Store`
+- **Shared**: `vendor/`, `.idea/`
+- **OS metadata**: macOS `.DS_Store`, `._*`, `.AppleDouble/`, `.Spotlight-V100/`, `.Trashes/`,
+  `.fseventsd/`, `.TemporaryItems/`, `.DocumentRevisions-V100/`, `.VolumeIcon.icns`,
+  `.com.apple.timemachine.donotpresent`, `__MACOSX/`, `Network Trash Folder/`,
+  `Temporary Items/`; Windows `Thumbs.db`, `ehthumbs.db`, `desktop.ini`, `$RECYCLE.BIN/`,
+  `System Volume Information/`; KDE `.directory`
 
 These are defaults only, not unconditional ignores: a `.gitignore` negation such as `!*.class`
 re-includes a matching path, and paths under a default directory stay visible when Git tracks them.

@@ -7,8 +7,9 @@
 //! snapshot accidentally tracked it.
 //!
 //! [`Filter`] is the opt-in `--filter-ignored` view. It also skips common
-//! build/cache output when a project has no ignore rule for it, unless
-//! `.gitignore` explicitly re-includes the path or Git tracks it.
+//! build/cache output and operating-system metadata when a project has no
+//! ignore rule for it, unless `.gitignore` explicitly re-includes the path or
+//! Git tracks it.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -50,9 +51,34 @@ const DEFAULT_HIDDEN_NAMES: &[&str] = &[
     // Shared dependencies and editor metadata
     "vendor",
     ".idea",
+];
+/// Operating-system metadata names, matched case-insensitively.
+const DEFAULT_HIDDEN_OS_NAMES: &[&str] = &[
+    // macOS
     ".DS_Store",
+    ".AppleDouble",
+    ".Spotlight-V100",
+    ".Trashes",
+    ".fseventsd",
+    ".TemporaryItems",
+    ".DocumentRevisions-V100",
+    ".VolumeIcon.icns",
+    ".com.apple.timemachine.donotpresent",
+    "__MACOSX",
+    "Network Trash Folder",
+    "Temporary Items",
+    // Windows
+    "Thumbs.db",
+    "ehthumbs.db",
+    "desktop.ini",
+    "$RECYCLE.BIN",
+    "System Volume Information",
+    // freedesktop / KDE
+    ".directory",
 ];
 const DEFAULT_HIDDEN_PREFIXES: &[&str] = &["cmake-build-"];
+/// File prefixes such as macOS AppleDouble resource-fork companions (`._*`).
+const DEFAULT_HIDDEN_FILE_PREFIXES: &[&str] = &["._"];
 const DEFAULT_HIDDEN_SUFFIXES: &[&str] = &[
     ".pyc", ".class", ".jar", ".war", ".o", ".obj", ".a", ".so", ".dylib", ".dll", ".exe", ".pdb",
     ".dSYM", ".gcda", ".gcno", ".gcov", ".lo", ".la", ".nupkg", ".test",
@@ -131,6 +157,9 @@ impl Filter {
             let is_last = index == last;
             let candidate_is_dir = !is_last || is_dir;
             let matches_name = DEFAULT_HIDDEN_NAMES.contains(&name)
+                || DEFAULT_HIDDEN_OS_NAMES
+                    .iter()
+                    .any(|candidate| name.eq_ignore_ascii_case(candidate))
                 || (candidate_is_dir
                     && DEFAULT_HIDDEN_PREFIXES
                         .iter()
@@ -139,7 +168,11 @@ impl Filter {
                 && DEFAULT_HIDDEN_SUFFIXES
                     .iter()
                     .any(|suffix| component.ends_with(suffix.as_bytes()));
-            if !matches_name && !matches_suffix {
+            let matches_file_prefix = is_last
+                && DEFAULT_HIDDEN_FILE_PREFIXES
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix));
+            if !matches_name && !matches_suffix && !matches_file_prefix {
                 continue;
             }
             match self.rules.decide(&prefix, candidate_is_dir)? {

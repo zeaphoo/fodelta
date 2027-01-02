@@ -360,3 +360,59 @@ fn filter_flag_is_rejected_for_worktree_writing_commands() {
         );
     }
 }
+
+#[test]
+fn builtin_defaults_skip_operating_system_metadata() {
+    let repo = TestRepo::new();
+    assert_ok(&run(&repo, &["init"]));
+    repo.write("src/main.rs", b"fn main() {}\n");
+    repo.write(".DS_Store", b"finder");
+    repo.write("._main.rs", b"apple double");
+    repo.write("src/._main.rs", b"apple double");
+    repo.write("__MACOSX/src/._main.rs", b"archive");
+    repo.write(".Spotlight-V100/Store.db", b"index");
+    repo.write("Thumbs.db", b"windows");
+    repo.write("desktop.ini", b"windows");
+    repo.write("$RECYCLE.BIN/junk", b"windows");
+    repo.write(".directory", b"kde");
+    repo.write(".gitignore", b"!._kept\n");
+
+    assert_ok(&run(
+        &repo,
+        &["--filter-ignored", "commit", "-m", "filtered"],
+    ));
+    for hidden in [
+        "HEAD:.DS_Store",
+        "HEAD:._main.rs",
+        "HEAD:src/._main.rs",
+        "HEAD:__MACOSX/src/._main.rs",
+        "HEAD:.Spotlight-V100/Store.db",
+        "HEAD:Thumbs.db",
+        "HEAD:desktop.ini",
+        "HEAD:$RECYCLE.BIN/junk",
+        "HEAD:.directory",
+    ] {
+        let output = run(&repo, &["show", hidden]);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{hidden}: {}",
+            stdout(&output)
+        );
+    }
+    assert_eq!(
+        run(&repo, &["show", "HEAD:src/main.rs"]).status.code(),
+        Some(0)
+    );
+
+    // Negation rules still opt OS metadata back in.
+    repo.write("._kept", b"kept");
+    assert_ok(&run(&repo, &["--filter-ignored", "commit", "-m", "kept"]));
+    assert_eq!(run(&repo, &["show", "HEAD:._kept"]).status.code(), Some(0));
+
+    let status = run(&repo, &["--filter-ignored", "status", "--ignored"]);
+    assert_ok(&status);
+    let text = stdout(&status);
+    assert!(text.contains("Thumbs.db (built-in default)"), "{text}");
+    assert!(text.contains("._main.rs (built-in default)"), "{text}");
+}
